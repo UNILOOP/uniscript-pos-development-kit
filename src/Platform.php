@@ -366,7 +366,11 @@ final class Platform
             if (! is_array($parts) || ! in_array($parts['scheme'] ?? '', ['http', 'https'], true) || isset($parts['user']) || isset($parts['pass'])) {
                 throw new RuntimeException('host_services_endpoint_invalid');
             }
-            $ctx = stream_context_create(['http' => ['method' => 'POST', 'header' => "Content-Type: application/json\r\nAccept: application/json\r\nUser-Agent: UniScript-Package-Runtime/1\r\n", 'content' => json_encode($request, JSON_THROW_ON_ERROR), 'timeout' => 5, 'follow_location' => 0, 'ignore_errors' => true], 'ssl' => ['verify_peer' => true, 'verify_peer_name' => true]]);
+            $remaining = min(29, strtotime($envelope['deadline']) - microtime(true) - 1);
+            if ($remaining <= 0) {
+                throw new RuntimeException('host_services_deadline_expired');
+            }
+            $ctx = stream_context_create(['http' => ['method' => 'POST', 'header' => "Content-Type: application/json\r\nAccept: application/json\r\nUser-Agent: UniScript-Package-Runtime/1\r\n", 'content' => json_encode($request, JSON_THROW_ON_ERROR), 'timeout' => $remaining, 'follow_location' => 0, 'ignore_errors' => true], 'ssl' => ['verify_peer' => true, 'verify_peer_name' => true]]);
             $limit = PayloadLimits::forPackage($envelope['package_id']);
             $response = file_get_contents($endpoint, false, $ctx, 0, $limit + 1);
             if ($response === false || strlen($response) > $limit) {

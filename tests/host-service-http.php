@@ -18,6 +18,7 @@ $request=json_decode(file_get_contents('php://input'),true,32,JSON_THROW_ON_ERRO
 $record=['user_agent'=>$_SERVER['HTTP_USER_AGENT']??null,'accept'=>$_SERVER['HTTP_ACCEPT']??null,'content_type'=>$_SERVER['CONTENT_TYPE']??null,'invocation_id'=>$request['invocation_id']??null,'grant_sha256'=>hash('sha256',(string)($request['grant']??'')),'service'=>$request['service']??null,'action'=>$request['action']??null,'authorization_absent'=>!isset($_SERVER['HTTP_AUTHORIZATION'])];
 file_put_contents(getenv('CAPTURE_FILE'),json_encode($record)."\n",FILE_APPEND);
 if(!hash_equals(hash('sha256',getenv('EXPECTED_GRANT')),$record['grant_sha256'])){http_response_code(403);echo '{}';return;}
+if($_SERVER['REQUEST_URI']==='/slow-host-services'){sleep(6);}
 echo json_encode(['status'=>'accepted','external_reference_handle'=>'opaque-reference']);
 ROUTER;
 $docker=<<<'DOCKER'
@@ -39,8 +40,9 @@ try{
     for($index=0;$index<100;$index++){$socket=@stream_socket_client('tcp://'.$address,$errno,$error,0.05);if($socket!==false){fclose($socket);break;}usleep(20000);}
     $context=stream_context_create(['http'=>['method'=>'POST','ignore_errors'=>true]]);@file_get_contents('http://'.$address,false,$context);$headers=http_get_last_response_headers();check(str_contains($headers[0]??'','403'),'missing user agent reproduces managed WAF rejection');
     file_put_contents($state.'/deployments/test.json',json_encode(['status'=>'ready','execution_uuid'=>$env['execution_revision'],'_package_id'=>$env['package_id'],'environment'=>'local','_operations'=>['orders.reconcile'],'_container'=>'test-runtime','executable_image_sha256'=>$digest]));
-    putenv('PATH='.$state.'/bin:'.$previousPath);putenv('HOST_SERVICES_URL=http://'.$address.'/host-services');
-    $result=(new Platform($state))->invoke($env);check($result->kind==='success'&&($result->data['accepted']??false)===true,'trusted supervisor performs real host HTTP request');
+    putenv('PATH='.$state.'/bin:'.$previousPath);putenv('HOST_SERVICES_URL=http://'.$address.'/slow-host-services');
+    $result=(new Platform($state))->invoke($env);check($result->kind==='success'&&($result->data['accepted']??false)===true,'trusted supervisor receives host acceptance after five seconds within the invocation deadline');
+    putenv('HOST_SERVICES_URL=http://'.$address.'/host-services');
     $process=proc_open([PHP_BINARY,$root.'/bin/invoke.php'],[0=>['pipe','r'],1=>['pipe','w'],2=>['pipe','w']],$pipes,$root,array_merge(getenv(),['PACKAGE_ROOT'=>$root.'/examples/demo','EXECUTION_REVISION'=>$env['execution_revision'],'SERVICE_TRANSPORT'=>'http']));
     fwrite($pipes[0],json_encode($env)."\n");fclose($pipes[0]);$output=stream_get_contents($pipes[1]);$errors=stream_get_contents($pipes[2]);fclose($pipes[1]);fclose($pipes[2]);check(proc_close($process)===0,'fallback invocation process succeeds');$result=json_decode($output,true,32,JSON_THROW_ON_ERROR);check(($result['kind']??null)==='remote_acceptance','fallback performs real host HTTP request');
     $captures=array_map(static fn(string $line):array=>json_decode($line,true,32,JSON_THROW_ON_ERROR),file($state.'/capture.jsonl',FILE_IGNORE_NEW_LINES));check(count($captures)===2,'both transports make exactly one host request');
