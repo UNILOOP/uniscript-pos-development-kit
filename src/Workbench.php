@@ -181,7 +181,11 @@ final class Workbench
     {
         $connection['package_id'] = $state['packages'][$connection['execution_revision']]['manifest']['package_id'];
         $binding = $this->transportBinding($connection);
-        $result = $this->invoke($state, $connection, $operation, []);
+        $operations = $state['packages'][$connection['execution_revision']]['manifest']['operations'];
+        $handler = $operation === 'connection.test' && ! in_array($operation, array_column($operations, 'key'), true)
+            && array_column($operations, 'tool') && ! $this->liveVerificationRequired($connection)
+            ? 'configuration.validate' : $operation;
+        $result = $this->invoke($state, $connection, $handler, ['config' => $connection['config']]);
         $proof = $this->credentialProof($state, $connection, $this->store->open($connection['credentials']));
         if ($result['kind'] === 'success' && ! $proof['accepted']) {
             $result = (new Result('permanent_failure', 'connection_verification_unproven'))->jsonSerialize();
@@ -201,7 +205,7 @@ final class Workbench
 
     private function activate(array &$state, array &$connection): array
     {
-        if (! $this->fresh($connection, 'health') || ! $this->fresh($connection, 'test')) {
+        if (! $this->ready($state, $connection)) {
             throw new InvalidArgumentException('fresh_health_and_test_required');
         }
         $binding = $this->transportBinding($connection);
@@ -347,7 +351,7 @@ final class Workbench
         if ($old !== null) {
             $connection['resource_fixture_history'][$type][$key][$revision] = $old;
         }
-        $connection['resource_fixtures'][$type][$key] = ['revision' => $revision + 1, 'values' => $values, 'local_fixture_only' => true];
+        $connection['resource_fixtures'][$type][$key] = ['mapping_handle' => $old['mapping_handle'] ?? WorkbenchState::uuid(), 'revision' => $revision + 1, 'values' => $values, 'local_fixture_only' => true];
         $this->event($state, 'resource.fixture_saved', ['connection_id' => $connection['uuid'], 'resource_type' => $type, 'revision' => $revision + 1]);
 
         return ['revision' => $revision + 1, 'local_fixture_only' => true];
@@ -476,7 +480,18 @@ final class Workbench
         if (str_starts_with($operation, 'orders.') || $operation === 'inbound.decode') {
             throw new InvalidArgumentException('use_scoped_order_or_callback_workflow');
         }
-        $result = $this->invoke($state, $connection, $operation, self::object($input, 'input'));
+        $payload = self::object($input, 'input');
+        $operations = array_column($state['packages'][$connection['execution_revision']]['manifest']['operations'], null, 'key');
+        if (isset($operations[$operation]['tool'])) {
+            $tool = $operations[$operation]['tool'];
+            if (isset($tool['input'])) {
+                ConfigurationSchema::validateValues(Manifest::inputSchema($tool['input']), $payload);
+            } elseif ($payload !== []) {
+                throw new InvalidArgumentException('tool_has_no_inputs');
+            }
+            $payload = ['trigger' => 'action', 'config' => $connection['config'], 'values' => $payload];
+        }
+        $result = $this->invoke($state, $connection, $operation, $payload);
         $this->event($state, 'operation.invoked', ['connection_id' => $connection['uuid'], 'operation' => $operation, 'kind' => $result['kind'], 'reason_code' => $result['reason_code']]);
 
         $data = null;
@@ -523,7 +538,7 @@ final class Workbench
             if (! is_int($input['expected_revision'] ?? null)) {
                 throw new InvalidArgumentException('catalog_import_revision_required');
             }
-            $result = $catalog->mutate($state, $connection, self::text($input, 'import_uuid'), $input['expected_revision'], substr($action, 8), $this->fresh($connection, 'health') && $this->fresh($connection, 'test'));
+            $result = $catalog->mutate($state, $connection, self::text($input, 'import_uuid'), $input['expected_revision'], substr($action, 8), $this->ready($state, $connection));
         }
         $this->event($state, $action, ['connection_id' => $connection['uuid'], 'import_uuid' => $result['uuid'], 'revision' => $result['revision'], 'status' => $result['status']]);
 
@@ -534,7 +549,7 @@ final class Workbench
     {
         $connection = $state['connections'][self::text($input, 'connection_id')] ?? throw new InvalidArgumentException('connection_not_found');
         $this->scope($connection, $input);
-        if ($connection['status'] !== 'active' || ! $this->fresh($connection, 'health') || ! $this->fresh($connection, 'test')) {
+        if ($connection['status'] !== 'active' || ! $this->ready($state, $connection)) {
             throw new InvalidArgumentException('active_connection_and_fresh_evidence_required');
         }
         $key = self::text($input, 'idempotency_key');
@@ -1065,6 +1080,9 @@ final class Workbench
         }
         foreach ($connection['resource_fixtures'] ?? [] as $type => $records) {
             $resources[$type] = ['records' => array_values(array_map(static fn (array $record): array => $record['values'], $records))];
+            if (str_ends_with($type, '_mapping')) {
+                $resources['mappings'][$type] = $records;
+            }
         }
         if (! in_array($operation, array_column($deployment['manifest']['operations'], 'key'), true)) {
             return (new Result('unsupported_operation', 'operation.unsupported'))->jsonSerialize();
@@ -1346,6 +1364,14 @@ final class Workbench
         $schema['required'] = array_values(array_intersect($schema['required'], array_keys($schema['properties'])));
 
         return $schema;
+    }
+
+    private function ready(array $state, array $connection): bool
+    {
+        $operations = $state['packages'][$connection['execution_revision']]['manifest']['operations'];
+
+        return (! in_array('health.probe', array_column($operations, 'key'), true) || $this->fresh($connection, 'health'))
+            && $this->fresh($connection, 'test');
     }
 
     private function fresh(array $connection, string $key): bool

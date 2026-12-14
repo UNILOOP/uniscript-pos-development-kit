@@ -23,3 +23,18 @@ Use developer-owned synthetic fixtures to model success, auth failure, validatio
 The current host registry remains governed. A structurally valid ZIP can still have unmet publisher/profile requirements. The export report calls these out; resolve them with UniScript before deployment. If an integration needs an unsupported authentication/protocol/operation, extend the versioned host contract and conformance tests instead of shipping a private workaround.
 
 External sandbox requests require explicit configuration and authorization. Default kit tests never contact a real vendor, process a payment or create a real prescription.
+
+## Managed tool requests
+
+Declare `http.request` in the tool's services. Include a version 2 `host-requirements.json` with a transport profile bound to your operation, a verification profile, inbound definitions and a self-service policy. Use `success_policy` of `tool_json` on the tool transport. Keep authentication and the HTTPS origin in the reviewed host profile. Credentials belong to the connection.
+
+```php
+$reply = $services->request('http', 'request', [
+    'profile' => 'inventory.read',
+    'operation_key' => $call->operation(),
+    'idempotency_key' => $call->idempotencyKey(),
+    'parameters' => ['query' => ['store' => $call->input()['config']['store_id']]],
+]);
+```
+
+For reads, supply a closed `query_schema` for any variable GET fields. Fixed fields cannot be overridden. For writes, pass `parameters` as an empty array and a `body` matching the profile's `body_schema`. The host returns `status` of `accepted` and redacted JSON in `data` on success. An accepted write replay has `replayed: true` without the original data. Unknown writes require reconciliation. A tool never receives an order acceptance handle.

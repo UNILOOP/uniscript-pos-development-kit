@@ -46,6 +46,14 @@ function denied(Closure $callback, string $reason): void
     check(false, $reason);
 }
 $defaults = JsonDocument::decode(file_get_contents($root.'/fixtures/defaults.json'), true);
+$toolEnvelope = envelope('inventory.refresh');
+$toolDeployment = ['manifest' => Manifest::read($root.'/examples/tools'), 'package_root' => $root.'/examples/tools'];
+$toolBroker = new DevelopmentServices($state.'/services.sqlite', $toolEnvelope, $toolDeployment);
+denied(fn () => call($toolBroker, $toolEnvelope, 'resources', 'read', ['resource' => 'catalog']), 'Tools without a service grant cannot read catalog data');
+$toolDeployment['manifest']['operations'][4]['tool']['services'] = ['resources.read'];
+$mapping = ['revision' => 1, 'mapping_handle' => 'local-handle', 'values' => ['carrier' => 'A']];
+$toolBroker = new DevelopmentServices($state.'/services.sqlite', $toolEnvelope, $toolDeployment, resources: ['mappings' => ['carrier_mapping' => ['ground' => $mapping]]]);
+check(call($toolBroker, $toolEnvelope, 'resources', 'read', ['resource' => 'mapping', 'key' => 'carrier_mapping', 'reference' => 'ground']) === $mapping, 'Tool can read its approved mapping fixture');
 $env = envelope('orders.submit');
 $broker = new DevelopmentServices($state.'/services.sqlite', $env, $deployment, $defaults['configuration'], $defaults['credentials']);
 $request = ['profile' => 'synthetic.orders', 'operation_key' => 'orders.submit', 'parameters' => [], 'idempotency_key' => 'one-order', 'body' => ['order_id' => 'one-order']];

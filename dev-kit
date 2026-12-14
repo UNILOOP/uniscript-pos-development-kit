@@ -23,10 +23,10 @@ case "$command_name" in
   status) compose --profile workbench ps ;;
   logs) compose logs --tail 100 "${1:-workbench}" ;;
   new)
-    if [ "$#" -lt 2 ]; then printf 'Usage: ./dev-kit new publisher/package DIRECTORY [reference|starter|custom-ui]\n' >&2; exit 1; fi
+    if [ "$#" -lt 2 ]; then printf 'Usage: ./dev-kit new publisher/package DIRECTORY [tools|reference|starter|custom-ui]\n' >&2; exit 1; fi
     workspace_path "$2"
     mkdir -p workspace dist dev-fixtures sandbox-profiles
-    compose run --build --rm --no-deps --user "$(id -u):$(id -g)" toolbox php bin/dev-kit.php new "$1" "/workspace/$2" "${3:-reference}" "/developer-fixtures/$(basename -- "$2").json"
+    compose run --build --rm --no-deps --user "$(id -u):$(id -g)" toolbox php bin/dev-kit.php new "$1" "/workspace/$2" "${3:-tools}" "/developer-fixtures/$(basename -- "$2").json"
     ;;
   package)
     if [ "$#" -lt 2 ]; then printf 'Usage: ./dev-kit package DIRECTORY OUTPUT.zip\n' >&2; exit 1; fi

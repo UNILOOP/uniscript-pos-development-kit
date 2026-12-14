@@ -26,7 +26,7 @@ final class HostContract
     public static function assertDefinition(array $contract): void
     {
         $keys = ['contract_version', 'manifest_versions', 'runtime', 'manifest', 'limits', 'ui', 'projection_fields', 'command_proposals', 'onboarding'];
-        if (array_diff($keys, array_keys($contract)) !== [] || array_diff(array_keys($contract), $keys) !== [] || ($contract['contract_version'] ?? null) !== '1.0.0') {
+        if (array_diff($keys, array_keys($contract)) !== [] || array_diff(array_keys($contract), $keys) !== [] || ($contract['contract_version'] ?? null) !== '1.1.0') {
             throw new InvalidArgumentException('host_contract_version_or_fields');
         }
         $proposal = $contract['command_proposals']['normalized_event'] ?? null;
@@ -103,7 +103,7 @@ final class HostContract
     public static function timezones(): array
     {
         $options = JsonDocument::decode(file_get_contents(dirname(__DIR__).'/contracts/timezones.json'), true);
-        if (! array_is_list($options) || ! hash_equals(self::read()['ui']['timezones_sha256'], hash('sha256', json_encode($options, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES)))) {
+        if (! array_is_list($options) || ! hash_equals(self::read()['ui']['timezone_defaults_sha256'], hash('sha256', json_encode(array_slice($options, 0, 8), JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES)))) {
             throw new InvalidArgumentException('host_timezone_contract_drift');
         }
 

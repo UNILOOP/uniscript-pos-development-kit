@@ -1,6 +1,6 @@
 # Author a package
 
-Run `./dev-kit new acme/my-pos my-pos`. Edit `workspace/my-pos`. Use `src/` for runtime PHP, `schemas/` for JSON contracts and `ui/` for compiled static screens. The reference template is generic; replace its synthetic implementation through approved managed services.
+Run `./dev-kit new acme/my-pos my-pos`. Edit `workspace/my-pos`. Use `src/` for runtime PHP, `schemas/` for JSON contracts and `ui/` for compiled static screens. Use the tools template for a standalone action and the reference template for a complete order flow.
 
 ## Files
 
@@ -35,3 +35,38 @@ Never embed `.env`, credentials, Git metadata, binaries or unsupported dependenc
 Development directories (`tests`, `test`, `fixtures`, `dev-fixtures`, `var`, `dist`, `coverage`, `node_modules`) and Git/editor/CI metadata are excluded. Frontend package-manager manifests/locks and export reports are also excluded. Put runtime-required lookup JSON under `src/` or `resources/`, not an excluded development directory. Declaring an excluded path as an entrypoint/schema fails export. `.env` is refused rather than packaged.
 
 The reference scaffolder also creates a matching offline companion fixture in `dev-fixtures/`. Edit it to model your vendor; it stays outside the source ZIP. Restart/reload the workbench to read changed trusted fixture data.
+
+## Add a tool
+
+The default `tools` template runs offline. Open its connection in the workbench and run `inventory.refresh` with `{}` under **Integration tools**. To add another function, declare a unique key in `integration.json` under `operations` and add the same key to the array in `src/runtime.php`.
+
+```json
+{
+  "key": "inventory.count",
+  "tool": {
+    "label": "Count stock",
+    "page": "Inventory",
+    "section": "Stock",
+    "schedule": "0 6 * * *",
+    "webhook": "inventory.changed"
+  }
+}
+```
+
+```php
+'inventory.count' => static function (Invocation $call): Result {
+    $input = $call->input();
+    return new Result('success', 'inventory.counted', ['trigger' => $input['trigger']]);
+},
+```
+
+- A label creates a queued action. Omit the page to show it inline. Use `action: false` for background-only work, `queue: false` for an immediate manual action, and `delay` in seconds for queued actions, schedules or order events.
+- A schedule uses five UTC cron fields. The hosted scheduler queues one run per due connection per minute. The local workbench simulates manual runs.
+- A webhook name creates an endpoint option on the connection. Sign the raw request body with HMAC-SHA256 and send the lowercase hexadecimal digest in `X-HMAC-Signature`. The handler receives `events` and a `receipt_handle`. Choose `authentication` to use basic or header-secret authentication instead.
+- An `event` can be `order.status.changed` or `order.fulfillment.changed`. Its input contains the event name, order UUID and status for that connection only.
+- Manual forms use an inline `input` schema with the same flat field types as the settings schema. Read `values`, `config` and `trigger` from the input. Keep required inputs on manual-only tools.
+- Declare the host calls in `services`. For example, to read approved shipping data, request `resources.read` with `{"resource":"mapping","key":"shipping_mapping","reference":"ground"}`. Create the corresponding mapping fixture in the workbench.
+- Declare `health.probe` with `"health": true`, or omit the probe and declare `"health": false`. Keep `configuration.validate`. The host retains independent connection verification for remote accounts.
+- Return `success` with a stable, non-sensitive reason code. Run history contains metadata only. Check the vendor before repeating an operation with an unknown outcome.
+
+The [host contract](../contracts/host-v1.json) publishes the tool JSON Schema at `manifest.tool.schema`, optional order fields, triggers, host services and limits. Download the same definitions from the UniScript website at `/docs/pos`. Simple tools qualify for automatic checks. Tools requiring input or host calls need independently reviewed scenarios covering each requested service.

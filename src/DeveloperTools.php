@@ -10,13 +10,13 @@ use RuntimeException;
 /** Trusted authoring tools. These never execute package PHP on the developer's host. */
 final class DeveloperTools
 {
-    public static function scaffold(string $identity, string $destination, string $template = 'reference', ?string $fixtureOutput = null): array
+    public static function scaffold(string $identity, string $destination, string $template = 'tools', ?string $fixtureOutput = null): array
     {
         if (strlen($identity) > 200 || ! preg_match('~\A'.HostContract::read()['manifest']['package_id_pattern'].'\z~D', $identity)) {
             throw new InvalidArgumentException('Use a valid publisher/package identifier from the host contract.');
         }
-        if (! in_array($template, ['starter', 'custom-ui', 'reference'], true)) {
-            throw new InvalidArgumentException('Unknown template. Choose starter, custom-ui or reference.');
+        if (! in_array($template, ['starter', 'custom-ui', 'reference', 'tools'], true)) {
+            throw new InvalidArgumentException('Unknown template. Choose tools, starter, custom-ui or reference.');
         }
         if (file_exists($destination) || is_link($destination)) {
             throw new InvalidArgumentException('Destination already exists; scaffolding never overwrites a project.');

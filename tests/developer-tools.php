@@ -19,6 +19,9 @@ $check = static function (bool $condition, string $message) use (&$assertions): 
 };
 $root = sys_get_temp_dir().'/pos-kit-authoring-'.bin2hex(random_bytes(8));
 mkdir($root, 0700);
+$starter = DeveloperTools::scaffold('acme/inventory', $root.'/inventory');
+$check($starter['template'] === 'tools' && $starter['local_fixture'] === null, 'Default project is a standalone tool');
+$check(DeveloperTools::export($root.'/inventory', $root.'/inventory.zip')['package_id'] === 'acme/inventory', 'Fresh tools scaffold exports without editing generated files');
 $project = $root.'/package';
 $created = DeveloperTools::scaffold('acme/custom-pos', $project, 'custom-ui');
 $check($created['package_id'] === 'acme/custom-pos', 'custom identity');

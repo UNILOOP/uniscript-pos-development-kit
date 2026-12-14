@@ -52,7 +52,8 @@ final class DevelopmentServices
             throw new RuntimeException('development_scope_override');
         }
         $service = ($request['service'] ?? '').'.'.($request['action'] ?? '');
-        $allowed = match ($this->envelope['operation']) {
+        $operation = array_column($this->deployment['manifest']['operations'] ?? [], null, 'key')[$this->envelope['operation']] ?? [];
+        $allowed = isset($operation['tool']) ? ($operation['tool']['services'] ?? []) : match ($this->envelope['operation']) {
             'identity.describe', 'configuration.validate', 'orders.validate' => [],
             'health.probe', 'connection.test' => ['http.request'],
             'orders.submit', 'orders.reconcile', 'orders.status.update', 'orders.shipping.update' => ['http.request', 'resources.read'],
@@ -262,7 +263,13 @@ final class DevelopmentServices
     private function resource(array $arguments): array
     {
         $name = $arguments['resource'] ?? '';
-        if (! is_string($name) || array_diff(array_keys($arguments), ['resource', 'external_reference_handle', 'resource_handle']) !== []) {
+        if ($name === 'mapping' && is_string($arguments['key'] ?? null) && is_string($arguments['reference'] ?? null)
+            && ! array_diff(array_keys($arguments), ['resource', 'key', 'reference'])) {
+            $mapping = $this->resources['mappings'][$arguments['key']][$arguments['reference']] ?? throw new RuntimeException('development_resource_not_granted');
+
+            return array_intersect_key($mapping, array_flip(['mapping_handle', 'revision', 'values']));
+        }
+        if (! is_string($name) || $name === 'mappings' || array_diff(array_keys($arguments), ['resource', 'external_reference_handle', 'resource_handle']) !== []) {
             throw new RuntimeException('development_resource_denied');
         }
         if ($name === 'external_reference') {

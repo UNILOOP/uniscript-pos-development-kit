@@ -297,6 +297,10 @@ function connectionCreate(packageId) {
     }
 }
 
+function supportsHealth(connection) {
+    return packageFor(connection).manifest.operations.some(({ key }) => key === 'health.probe');
+}
+
 function connectionsPage() {
     const query = new URLSearchParams((location.hash.split('?')[1] ?? ''));
     const connection = state.connections.find((value) => value.uuid === selectedConnection);
@@ -305,7 +309,7 @@ function connectionsPage() {
     if (query.has('package') || (!connection && !state.connections.length)) return connectionCreate(query.get('package'));
     if (!connection) {
         const list = card('Connections');
-        table(list, ['Integration', 'Version', 'Status', 'Health', 'Actions'], state.connections.filter((value) => !state.connections.some((other) => other.upgraded_from === value.uuid && other.status === 'active')).map((value) => [value.display_name, value.package_version, badge(value.status, value.status === 'active'), badge(value.health_current ? 'Healthy' : 'Needs test', value.health_current), button('Manage connection', () => connectionLink(value), 'secondary small')]));
+        table(list, ['Integration', 'Version', 'Status', 'Health', 'Actions'], state.connections.filter((value) => !state.connections.some((other) => other.upgraded_from === value.uuid && other.status === 'active')).map((value) => [value.display_name, value.package_version, badge(value.status, value.status === 'active'), supportsHealth(value) ? badge(value.health_current ? 'Healthy' : 'Needs test', value.health_current) : 'Unavailable', button('Manage connection', () => connectionLink(value), 'secondary small')]));
         return;
     }
     const pkg = packageFor(connection);
@@ -313,16 +317,20 @@ function connectionsPage() {
     choose.input.addEventListener('change', () => { selectedConnection = choose.input.value; render(); });
     main.append(choose.label);
     const steps = element('ol', undefined, 'step-list');
-    for (const [index, title, done] of [[1, 'Save settings', true], [2, 'Check health', connection.health_current], [3, 'Test access', connection.test_current], [4, 'Activate', connection.status === 'active']]) {
-        const item = element('li', undefined, done ? 'done' : ''); item.append(element('span', done ? '✓' : index, 'check'), document.createTextNode(title)); steps.append(item);
+    const withHealth = supportsHealth(connection);
+    const checks = [['Save settings', true], ...(withHealth ? [['Check health', connection.health_current]] : []), ['Test access', connection.test_current], ['Activate', connection.status === 'active']];
+    for (const [index, [title, done]] of checks.entries()) {
+        const item = element('li', undefined, done ? 'done' : ''); item.append(element('span', done ? '✓' : index + 1, 'check'), document.createTextNode(title)); steps.append(item);
     }
     main.append(steps);
     const health = card('Connection status', 'Health and access evidence expires after the configured interval. This workbench runs checks only when you request them.');
-    facts(health, [['Status', human(connection.status)], ['Health', connection.health_current ? 'Healthy' : 'Check required'], ['Connection test', connection.test_current ? 'Passed' : 'Test required'], ['Package version', connection.package_version], ['Environment', 'Local sandbox'], ['Settings revision', connection.version]]);
-    actions(health, [button('Run health check', () => action('connection.health', { connection_id: connection.uuid }, 'Health check completed.')), button('Test connection', () => action('connection.test', { connection_id: connection.uuid }, 'Connection test completed.'), 'secondary'), button('Activate connection', () => action('connection.activate', { connection_id: connection.uuid }, 'Connection is active. Product mapping is ready.'), 'secondary'), ...(connection.status === 'active' ? [button('Pause', () => action('connection.pause', { connection_id: connection.uuid }, 'Connection paused.'), 'secondary')] : [])]);
+    facts(health, [['Status', human(connection.status)], ['Health', !withHealth ? 'Unavailable' : connection.health_current ? 'Healthy' : 'Check required'], ['Connection test', connection.test_current ? 'Passed' : 'Test required'], ['Package version', connection.package_version], ['Environment', 'Local sandbox'], ['Settings revision', connection.version]]);
+    actions(health, [...(withHealth ? [button('Run health check', () => action('connection.health', { connection_id: connection.uuid }, 'Health check completed.'))] : []), button('Test connection', () => action('connection.test', { connection_id: connection.uuid }, 'Connection test completed.'), 'secondary'), button('Activate connection', () => action('connection.activate', { connection_id: connection.uuid }, 'Connection is active.'), 'secondary'), ...(connection.status === 'active' ? [button('Pause', () => action('connection.pause', { connection_id: connection.uuid }, 'Connection paused.'), 'secondary')] : [])]);
     const schedule = selectField('Health interval', [[5, 'Every 5 minutes'], [15, 'Every 15 minutes'], [30, 'Every 30 minutes'], [60, 'Every hour'], [1440, 'Every day']], String(connection.health_interval_minutes));
     const scheduling = element('details'); scheduling.append(element('summary', 'Health schedule simulation'), schedule.label);
-    actions(scheduling, [button('Save interval', () => action('health.schedule', { connection_id: connection.uuid, interval_minutes: Number(schedule.input.value) }), 'secondary small'), button('Simulate a scheduled check', () => action('health.schedule', { connection_id: connection.uuid, interval_minutes: Number(schedule.input.value), run_due_now: true }, 'Scheduled check simulated.'), 'secondary small')]); health.append(element('hr', undefined, 'divider'), scheduling);
+    actions(scheduling, [button('Save interval', () => action('health.schedule', { connection_id: connection.uuid, interval_minutes: Number(schedule.input.value) }), 'secondary small'), button('Simulate a scheduled check', () => action('health.schedule', { connection_id: connection.uuid, interval_minutes: Number(schedule.input.value), run_due_now: true }, 'Scheduled check simulated.'), 'secondary small')]); if (withHealth) health.append(element('hr', undefined, 'divider'), scheduling);
+    const tools = pkg.manifest.operations.filter(({ tool }) => tool).map(({ key }) => key);
+    if (tools.length) operationRunner(card('Integration tools', 'Simulate a manual run with synthetic form values.'), connection, tools);
     const customSetup = packageView(connection, pkg, 'connection.setup', main);
     const settings = schemaFallback('Connection settings', customSetup ? 'Compare this schema-generated form with the package’s custom screen. Both use the same saved settings and revision rules.' : 'Fields declared by this package’s configuration schema. Saving creates the same settings revision used by custom views.', customSetup);
     const config = schemaForm(pkg.configuration_schema, connection.config);

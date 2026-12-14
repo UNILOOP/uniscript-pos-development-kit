@@ -88,4 +88,13 @@ $check($workbench->simulateCallback($nextOrder['uuid'], 'Shipped')['status'] ===
 $check($workbench->simulateCallback($order['uuid'], 'Delivered')['duplicate'], 'Original order callback still accepted through original receipt');
 $oldSession = $workbench->openSession($connection['uuid'], 'sender.order.details', 'runtime-test-browser', 'http://127.0.0.1:19100', null, $order['uuid']);
 $check($oldSession['execution_revision'] === $package['execution_revision'], 'Original order keeps its original UI artifact after activation');
+
+$toolPackage = $workbench->load(dirname(__DIR__).'/examples/tools');
+$tools = $workbench->dispatch('connection.create', ['execution_revision' => $toolPackage['execution_revision'], 'config' => [], 'credentials' => []]);
+$toolScope = ['connection_id' => $tools['uuid']];
+$check($workbench->dispatch('connection.health', $toolScope)['connection']['health_current'], 'Tool package exposes a working health check');
+$check($workbench->dispatch('connection.test', $toolScope)['connection']['test_current'], 'Tool package test needs no vendor credentials');
+$check($workbench->dispatch('connection.activate', $toolScope)['status'] === 'active', 'Tool package can activate without ordering capabilities');
+$manual = $workbench->dispatch('connection.invoke', [...$toolScope, 'operation' => 'inventory.refresh', 'input' => []]);
+$check($manual['result']['reason_code'] === 'inventory.example_completed', 'Tool runs in the isolated worker');
 echo json_encode(['package_id' => $fixture['package_id'], 'checks' => $checks, 'result' => 'passed', 'state' => $directory, 'webhook' => $webhook['path'], 'mode' => 'real isolated package runtime, offline synthetic vendor/host'], JSON_PRETTY_PRINT | JSON_THROW_ON_ERROR)."\n";

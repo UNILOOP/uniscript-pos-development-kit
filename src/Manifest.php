@@ -16,13 +16,16 @@ final class Manifest
         }
         $manifest = JsonDocument::decode($json, true);
         $contract = HostContract::read();
+        if (($manifest['manifest_version'] ?? null) === 2 && is_array($manifest['operations'] ?? null)) {
+            self::tools($manifest, $contract['manifest']);
+        }
         self::metadata($manifest, JsonDocument::decode($json), $contract);
         $keys = ['manifest_version', 'package_id', 'publisher', 'integration_key', 'display_name', 'vendor_family', 'version', 'sdk_version', 'protocol_version', 'runtime', 'operations', 'capabilities', 'support'];
         $version = $manifest['manifest_version'] ?? null;
         $required = $keys;
         if ($version === 2) {
             $required = [...$required, 'configuration_schema', 'credential_schema'];
-            $keys = [...$keys, 'configuration_schema', 'credential_schema', 'resource_schemas', 'ui'];
+            $keys = [...$keys, 'configuration_schema', 'credential_schema', 'resource_schemas', 'ui', 'health', 'order_fields'];
         }
         if (! is_array($manifest) || array_diff($required, array_keys($manifest)) !== [] || array_diff(array_keys($manifest), $keys) !== []) {
             throw new InvalidArgumentException('manifest_fields');
@@ -80,6 +83,59 @@ final class Manifest
         return $manifest;
     }
 
+    private static function tools(array &$manifest, array $contract): void
+    {
+        $keys = array_column($manifest['operations'], 'key');
+        if (array_key_exists('health', $manifest) && $manifest['health'] !== in_array('health.probe', $keys, true)) {
+            throw new InvalidArgumentException('manifest_health_declaration');
+        }
+        if (array_key_exists('order_fields', $manifest) && (! self::list($manifest['order_fields'], count($contract['order_fields'])) || array_diff($manifest['order_fields'], $contract['order_fields']) || ($manifest['order_fields'] && ! in_array('orders.submit', $keys, true)))) {
+            throw new InvalidArgumentException('manifest_order_fields');
+        }
+        $schema = $contract['tool'];
+        $hooks = [];
+        foreach ($manifest['operations'] as &$operation) {
+            if (! is_array($operation) || ! array_key_exists('tool', $operation)) {
+                continue;
+            }
+            $operation += ['handler' => 'Tool::run', 'input_schema' => 'schemas/input.json', 'output_schema' => 'schemas/output.json', 'required_capabilities' => []];
+            $tool = $operation['tool'];
+            if (! is_array($tool) || in_array(null, $tool, true) || ! is_string($operation['key'] ?? null) || in_array(explode('.', $operation['key'])[0], $schema['reserved_namespaces'], true)
+                || array_diff_key($tool, $schema['schema']['properties']) || ! isset($tool['label'])) {
+                throw new InvalidArgumentException('manifest_tool');
+            }
+            foreach (['label', 'section', 'page'] as $field) {
+                if (array_key_exists($field, $tool) && (! is_string($tool[$field]) || ! preg_match('/\A[^<>\x00-\x1f\x7f]{1,80}\z/uD', $tool[$field]) || trim($tool[$field]) === '')) {
+                    throw new InvalidArgumentException('manifest_tool_label');
+                }
+            }
+            $settings = $tool + $schema['defaults'];
+            if (! is_bool($settings['action']) || ! is_bool($settings['queue']) || ! is_int($settings['delay']) || $settings['delay'] < 0 || $settings['delay'] > $schema['delay_max_seconds']
+                || ! self::list($tool['services'] ?? [], 4) || array_diff($tool['services'] ?? [], $schema['services'])
+                || (isset($tool['event']) && ! in_array($tool['event'], $schema['events'], true))
+                || (isset($tool['schedule']) && (! is_string($tool['schedule']) || strlen($tool['schedule']) > 80 || ! preg_match('/\A\S+(?:\s+\S+){4}\z/D', $tool['schedule'])))
+                || (isset($tool['webhook']) && (! is_string($tool['webhook']) || ! preg_match('/\A[a-z][a-z0-9._-]{0,59}\z/D', $tool['webhook']) || isset($hooks[$tool['webhook']])))
+                || (isset($tool['authentication']) && (! isset($tool['webhook']) || ! in_array($tool['authentication'], $schema['schema']['properties']['authentication']['enum'], true)))
+                || (! $settings['action'] && ! isset($tool['webhook']) && ! isset($tool['event']) && ! isset($tool['schedule']))) {
+                throw new InvalidArgumentException('manifest_tool_trigger');
+            }
+            if (isset($tool['webhook'])) {
+                $hooks[$tool['webhook']] = true;
+            }
+            if (isset($tool['input'])) {
+                ConfigurationSchema::assertDefinition(self::inputSchema($tool['input']));
+                if ($tool['input']['required'] && (isset($tool['webhook']) || isset($tool['event']) || isset($tool['schedule']))) {
+                    throw new InvalidArgumentException('manifest_tool_background_inputs');
+                }
+            }
+        }
+    }
+
+    public static function inputSchema(array $input): \stdClass
+    {
+        return (object) [...$input, 'properties' => (object) array_map(static fn (array $field): object => (object) $field, $input['properties'] ?? [])];
+    }
+
     private static function metadata(mixed $manifest, mixed $object, array $contract): void
     {
         if (! is_array($manifest) || ! $object instanceof \stdClass) {
@@ -112,8 +168,11 @@ final class Manifest
         if (in_array($manifest['integration_key'], $contract['manifest']['reserved_integration_keys'], true) || array_any($contract['manifest']['reserved_integration_key_prefixes'], static fn (string $prefix): bool => str_starts_with($manifest['integration_key'], $prefix))) {
             throw new InvalidArgumentException('manifest_reserved_integration_key');
         }
-        if (($manifest['package_id'] === 'uniscript/lifefile' || $manifest['integration_key'] === 'lifefile-v2') && ($manifest['package_id'] !== 'uniscript/lifefile' || $manifest['integration_key'] !== 'lifefile-v2' || $manifest['display_name'] !== 'LifeFile v2' || $manifest['vendor_family'] !== 'lifefile')) {
-            throw new InvalidArgumentException('manifest_reserved_identity');
+        foreach ($contract['manifest']['reserved_identities'] as $identity) {
+            if (($manifest['package_id'] === $identity['package_id'] || $manifest['integration_key'] === $identity['integration_key'])
+                && array_diff_assoc($identity, $manifest)) {
+                throw new InvalidArgumentException('manifest_reserved_identity');
+            }
         }
         if (array_diff(array_keys($manifest['runtime']), ['entrypoint', 'php', 'extensions', 'profile']) !== [] || ! self::list($manifest['runtime']['extensions'] ?? null, 32) || array_diff($manifest['runtime']['extensions'], $contract['runtime']['extensions']) !== []) {
             throw new InvalidArgumentException('manifest_runtime');
@@ -133,7 +192,7 @@ final class Manifest
             }
         }
         foreach ($manifest['operations'] as $index => $operation) {
-            if (! ($object->operations[$index] ?? null) instanceof \stdClass || array_diff(['key', 'handler', 'input_schema', 'output_schema', 'required_capabilities'], array_keys($operation)) !== [] || array_diff(array_keys($operation), ['key', 'handler', 'input_schema', 'output_schema', 'required_capabilities']) !== [] || ! is_string($operation['key']) || strlen($operation['key']) > 100 || ! is_string($operation['handler']) || strlen($operation['handler']) > 240 || ! preg_match('/\A[A-Za-z_][A-Za-z0-9_]*(?:\\\\[A-Za-z_][A-Za-z0-9_]*)*::[A-Za-z_][A-Za-z0-9_]*\z/D', $operation['handler']) || ! self::list($operation['required_capabilities'], 50) || array_diff($operation['required_capabilities'], $manifest['capabilities']['required']) !== []) {
+            if (! ($object->operations[$index] ?? null) instanceof \stdClass || array_diff(['key', 'handler', 'input_schema', 'output_schema', 'required_capabilities'], array_keys($operation)) !== [] || array_diff(array_keys($operation), ['key', 'handler', 'input_schema', 'output_schema', 'required_capabilities', ...($manifest['manifest_version'] === 2 ? ['tool'] : [])]) !== [] || ! is_string($operation['key']) || strlen($operation['key']) > 100 || ! is_string($operation['handler']) || strlen($operation['handler']) > 240 || ! preg_match('/\A[A-Za-z_][A-Za-z0-9_]*(?:\\\\[A-Za-z_][A-Za-z0-9_]*)*::[A-Za-z_][A-Za-z0-9_]*\z/D', $operation['handler']) || ! self::list($operation['required_capabilities'], 50) || array_diff($operation['required_capabilities'], $manifest['capabilities']['required']) !== []) {
                 throw new InvalidArgumentException('manifest_operation');
             }
             foreach (['input_schema', 'output_schema'] as $field) {

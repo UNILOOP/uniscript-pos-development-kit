@@ -29,5 +29,16 @@ file_put_contents($root.'/schemas/configuration.json',json_encode($definition,JS
 $invalid=clone $empty;$invalid->properties=[];denied(fn()=>ConfigurationSchema::assertDefinition($invalid));
 $credentials=clone $empty;$credentials->properties=(object)['secret'=>(object)['type'=>'boolean']];denied(fn()=>ConfigurationSchema::assertDefinition($credentials,true));
 foreach([(object)['type'=>'string','minLength'=>5,'maxLength'=>1],(object)['type'=>'number','minimum'=>10,'maximum'=>1],(object)['type'=>'string','enum'=>[false]],(object)['type'=>'string','title'=>'<unsafe>']] as $field){$invalid=clone $empty;$invalid->properties=(object)['value'=>$field];denied(fn()=>ConfigurationSchema::assertDefinition($invalid));}
+$tools = $manifest;
+$tools['operations'][] = ['key' => 'inventory.refresh', 'tool' => ['label' => 'Refresh stock', 'page' => 'Stock', 'schedule' => '0 * * * *']];
+writeManifest($tools);
+$parsed = Manifest::read($root);
+check(end($parsed['operations'])['handler'] === 'Tool::run', 'Minimal tool declaration accepted');
+foreach ([['queue' => 1], ['label' => '<script>'], ['event' => 'unknown'], ['authentication' => 'basic'], ['delay' => -1], ['services' => ['commands.propose']]] as $invalid) {
+    $bad = $tools;
+    $bad['operations'][array_key_last($bad['operations'])]['tool'] = $invalid + ['label' => 'Refresh stock'];
+    writeManifest($bad);
+    denied(fn () => Manifest::read($root));
+}
 writeManifest($original);check(Manifest::read($root)['manifest_version']===1,'manifest v1 preserved');
 echo json_encode(['result'=>'passed','assertions'=>$assertions],JSON_THROW_ON_ERROR)."\n";

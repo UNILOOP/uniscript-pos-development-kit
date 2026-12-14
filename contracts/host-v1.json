@@ -1,5 +1,5 @@
 {
-    "contract_version": "1.0.0",
+    "contract_version": "1.1.0",
     "manifest_versions": [
         1,
         2
@@ -72,9 +72,311 @@
             "header_secret",
             "oauth2_client_credentials"
         ],
-        "custom_operations_require_certification_recipe": true
+        "custom_operations_require_certification_recipe": false,
+        "tool_smoke_test": "automatic_without_required_input_or_services",
+        "order_schema": {
+            "version": "1.1",
+            "input": [
+                "order_id",
+                "config",
+                "canonical_order_version",
+                "order",
+                "shipping_services"
+            ],
+            "order": [
+                "order_id",
+                "submitted_at",
+                "patient",
+                "prescriber",
+                "medications",
+                "shipping",
+                "billing",
+                "documents"
+            ],
+            "patient": [
+                "first_name",
+                "last_name",
+                "name",
+                "date_of_birth",
+                "gender",
+                "address",
+                "phone",
+                "email"
+            ],
+            "medication": [
+                "medication_handle",
+                "source_medication_handle",
+                "line_key",
+                "line_number",
+                "source_type",
+                "is_otc",
+                "name",
+                "identity",
+                "quantity",
+                "quantity_unit",
+                "days_supply",
+                "directions",
+                "refills",
+                "date_written",
+                "rx_type",
+                "package_expanded",
+                "mapping"
+            ],
+            "shipping": [
+                "recipient_type",
+                "recipient_name",
+                "address",
+                "phone",
+                "service"
+            ],
+            "documents": [
+                "present",
+                "count",
+                "transmission_supported",
+                "host_bound"
+            ],
+            "prescriber": [
+                "name",
+                "npi",
+                "dea",
+                "phone",
+                "address",
+                "license_state",
+                "license_number",
+                "identifier_value_unavailable"
+            ]
+        },
+        "resource_queries": {
+            "mapping": [
+                "key",
+                "reference"
+            ],
+            "catalog": [
+                "after"
+            ],
+            "external_reference": [
+                "external_reference_handle"
+            ]
+        }
     },
     "manifest": {
+        "tool": {
+            "schema": {
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "title": "UniScript operation.tool",
+                "type": "object",
+                "required": [
+                    "label"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                    "label": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 80,
+                        "pattern": "^[^<>\\x00-\\x1f\\x7f]+$"
+                    },
+                    "page": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 80,
+                        "pattern": "^[^<>\\x00-\\x1f\\x7f]+$"
+                    },
+                    "section": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 80,
+                        "pattern": "^[^<>\\x00-\\x1f\\x7f]+$"
+                    },
+                    "action": {
+                        "type": "boolean",
+                        "default": true
+                    },
+                    "queue": {
+                        "type": "boolean",
+                        "default": true
+                    },
+                    "delay": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 86400,
+                        "default": 0
+                    },
+                    "schedule": {
+                        "type": "string",
+                        "maxLength": 80,
+                        "pattern": "^\\S+(?:\\s+\\S+){4}$",
+                        "description": "Five-field cron expression in UTC"
+                    },
+                    "webhook": {
+                        "type": "string",
+                        "pattern": "^[a-z][a-z0-9._-]{0,59}$"
+                    },
+                    "authentication": {
+                        "enum": [
+                            "basic",
+                            "header_secret",
+                            "hmac_sha256"
+                        ],
+                        "default": "hmac_sha256"
+                    },
+                    "event": {
+                        "enum": [
+                            "order.status.changed",
+                            "order.fulfillment.changed"
+                        ]
+                    },
+                    "services": {
+                        "type": "array",
+                        "uniqueItems": true,
+                        "items": {
+                            "enum": [
+                                "http.request",
+                                "storage.read",
+                                "storage.write",
+                                "resources.read"
+                            ]
+                        }
+                    },
+                    "input": {
+                        "type": "object",
+                        "required": [
+                            "type",
+                            "properties",
+                            "required",
+                            "additionalProperties"
+                        ],
+                        "additionalProperties": false,
+                        "properties": {
+                            "type": {
+                                "const": "object"
+                            },
+                            "title": {
+                                "type": "string"
+                            },
+                            "description": {
+                                "type": "string"
+                            },
+                            "properties": {
+                                "type": "object",
+                                "maxProperties": 50,
+                                "propertyNames": {
+                                    "pattern": "^[a-z][a-z0-9_]{0,63}$"
+                                },
+                                "additionalProperties": {
+                                    "type": "object",
+                                    "required": [
+                                        "type"
+                                    ],
+                                    "properties": {
+                                        "type": {
+                                            "enum": [
+                                                "string",
+                                                "boolean",
+                                                "integer",
+                                                "number"
+                                            ]
+                                        }
+                                    }
+                                }
+                            },
+                            "required": {
+                                "type": "array",
+                                "uniqueItems": true,
+                                "items": {
+                                    "type": "string"
+                                }
+                            },
+                            "additionalProperties": {
+                                "const": false
+                            }
+                        }
+                    }
+                },
+                "dependentRequired": {
+                    "authentication": [
+                        "webhook"
+                    ]
+                },
+                "if": {
+                    "required": [
+                        "action"
+                    ],
+                    "properties": {
+                        "action": {
+                            "const": false
+                        }
+                    }
+                },
+                "then": {
+                    "anyOf": [
+                        {
+                            "required": [
+                                "event"
+                            ]
+                        },
+                        {
+                            "required": [
+                                "schedule"
+                            ]
+                        },
+                        {
+                            "required": [
+                                "webhook"
+                            ]
+                        }
+                    ]
+                }
+            },
+            "reserved_namespaces": [
+                "identity",
+                "configuration",
+                "health",
+                "connection",
+                "orders",
+                "catalog",
+                "reference",
+                "inbound",
+                "lifefile",
+                "epiq"
+            ],
+            "events": [
+                "order.status.changed",
+                "order.fulfillment.changed"
+            ],
+            "services": [
+                "http.request",
+                "storage.read",
+                "storage.write",
+                "resources.read"
+            ],
+            "triggers": [
+                "action",
+                "schedule",
+                "webhook",
+                "event"
+            ],
+            "defaults": {
+                "action": true,
+                "queue": true,
+                "delay": 0,
+                "authentication": "hmac_sha256"
+            },
+            "schedule_timezone": "UTC",
+            "delay_max_seconds": 86400
+        },
+        "order_fields": [
+            "patient_reference",
+            "allergy_declaration",
+            "dispense_directives",
+            "prescriber_full_name",
+            "shipping_contacts",
+            "effective_date"
+        ],
+        "health": {
+            "operation": "health.probe",
+            "disabled": false
+        },
         "identifier_pattern": "[a-z][a-z0-9]*(?:-[a-z0-9]+)*",
         "package_id_pattern": "[a-z][a-z0-9]*(?:-[a-z0-9]+)*/[a-z][a-z0-9]*(?:-[a-z0-9]+)*",
         "version_format": "semver-with-optional-prerelease-without-build-metadata",
@@ -83,6 +385,14 @@
             "bestrx",
             "lifefile",
             "vantroute"
+        ],
+        "reserved_identities": [
+            {
+                "package_id": "uniscript/lifefile",
+                "integration_key": "lifefile-v2",
+                "display_name": "LifeFile v2",
+                "vendor_family": "lifefile"
+            }
         ],
         "reserved_integration_key_prefixes": [
             "placeholder"
@@ -119,6 +429,7 @@
                 "status_mapping",
                 "shipping_mapping"
             ],
+            "resource_suffix": "_mapping",
             "reserved_fields": [
                 "approval_status",
                 "version",
@@ -255,7 +566,7 @@
         "separate_execution_origin": true,
         "credential_controls_host_owned": true,
         "bridge_sha256": "bbb71ddc7d3693e8427087e4f82b5d23b04cb53c2ff4a69bac27c1be6187f5d1",
-        "timezones_sha256": "15b1ad456c104b1909791ce3416e94ba938b479c8f93b3da98abd28841f22b43"
+        "timezone_defaults_sha256": "d3b94a37a623b8e9ab18e65c09bec266b16ac6eccf13944a080d71e683adfe1b"
     },
     "projection_fields": {
         "context.read": [
@@ -399,6 +710,7 @@
         "inbound_profiles_reviewed_by_host": true,
         "independent_certification_required": true,
         "independent_profiles_internal_upload": true,
+        "standalone_tools": true,
         "independent_profile_exact_source": true,
         "independent_profile_max_bytes": 262144,
         "internal_release_approval_required": true,

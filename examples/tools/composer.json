@@ -1,0 +1,7 @@
+{
+    "name": "uniscript/example-tools",
+    "type": "library",
+    "require": {
+        "php": "^8.4"
+    }
+}

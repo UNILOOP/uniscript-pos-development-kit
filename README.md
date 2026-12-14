@@ -16,7 +16,9 @@ cd uniscript-pos-development-kit
 ./dev-kit up
 ```
 
-Open **http://127.0.0.1:19100**. Select a reference or workspace package, create a connection, save test settings/credentials, run health and connection tests, activate, map a catalog item and submit a synthetic order. Exercise callbacks and inspect pharmacy/sender views.
+Open **http://127.0.0.1:19100**. Select your workspace package, create a connection, run the health and connection tests, and activate it. Invoke `inventory.refresh` with `{}`. This offline example runs inside the isolated worker. Edit the matching key in `integration.json` and `src/runtime.php` to build your own tool.
+
+Use `./dev-kit new acme/order-pos order-pos reference` for the full catalog, order, mapping, sender and callback example.
 
 Inside UniScript, start with `cd pos-packages/developer-kit` instead. The public kit runs without private application source.
 
@@ -37,7 +39,7 @@ Artifacts appear in `dist/`. Upload the ZIP through internal POS package adminis
 | `./dev-kit down` | Stop while retaining state |
 | `./dev-kit status` | Inspect services |
 | `./dev-kit logs` | Last 100 log lines |
-| `./dev-kit new acme/my-pos my-pos [template]` | Scaffold in `workspace/my-pos`; templates: reference, starter, custom-ui |
+| `./dev-kit new acme/my-pos my-pos [template]` | Scaffold in `workspace/my-pos`; templates include tools (default), reference, starter and custom-ui |
 | `./dev-kit package my-pos my-pos.zip` | Inspect and deterministically export |
 | `./dev-kit test [--docker]` | Run checks, optionally real container execution |
 | `./dev-kit reset --confirm-local-data-loss` | Explicitly remove this project's private volumes |

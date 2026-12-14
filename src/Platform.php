@@ -249,7 +249,7 @@ final class Platform
                 if ($operation['key'] === 'inbound.decode' && is_array($scenario['input']['events'] ?? null)) {
                     $envelope['request_budget'] = max(1, min(100, count($scenario['input']['events'])));
                 }
-                $envelope['service_grant'] = $host->grant($envelope, ['storage.read', 'storage.write', 'resources.read', 'commands.propose', 'http.request']);
+                $envelope['service_grant'] = $host->grant($envelope, isset($operation['tool']) ? ($operation['tool']['services'] ?? []) : HostContract::read()['runtime']['host_services']);
                 $command = array_merge(['docker', 'run', '--rm', '-i'], RuntimeProcess::flags(), ['--env', 'PACKAGE_ROOT=/package', '--env', 'EXECUTION_REVISION='.$record['execution_uuid'], '--env', 'SERVICE_TRANSPORT=stdio', '--entrypoint', 'timeout', $image, '-s', 'KILL', '30', 'php', '-d', 'display_errors=0', '-d', 'log_errors=0', '/opt/kit/bin/invoke.php']);
                 $scenarioCalls = [];
                 $scenarioRequests = [];
