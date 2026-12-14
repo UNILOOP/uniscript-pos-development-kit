@@ -1,0 +1,9 @@
+{
+  "uniscript/epiq-connect": {
+    "default": "reviewed-conformance-registry.json",
+    "1.0.3": "epiq-1-0-3/reviewed-conformance-registry.json"
+  },
+  "uniscript/lifefile-v2": {
+    "2.2.0": "lifefile-v2-registry.json"
+  }
+}

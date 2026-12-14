@@ -59,7 +59,9 @@ Set the three `POS_KIT_TEST_DB_*` variables to the disposable database's connect
 
 ## Reviewed control-plane scenarios
 
-Workbench simulation and independent certification are separate checks. The control plane selects reviewed JSON scenarios from `fixtures/reviewed-conformance-registry.json` using the exact package ID and supported version range. The registry declares a scenario file and a readiness operation that runs without credentials or network services. Every declared handler must have a scenario. A handler that is missing from the selected profile fails certification.
+The control plane uses [the trusted registry index](../fixtures/registries.json) to select the latest matching snapshot for the package ID and version. The snapshot specifies the supported versions, scenario file and a readiness operation that runs without credentials or network services. Each declared handler needs a reviewed scenario. LifeFile v2 2.2.0 and Epiq Connect 1.1.0 use the built-in registry automatically. Upload the package ZIP without a separate scenario file.
+
+Keep snapshots and their scenarios immutable. When checks change, add another snapshot and a minimum version to the index. Older releases retain their original certificate fingerprints, including the pre-registry LifeFile releases.
 
 These files belong to the trusted development kit or operator configuration. Uploaded ZIPs cannot choose their own passing assertions. For an additional integration, the operator can set `POS_KIT_CONFORMANCE_REGISTRY` to an absolute registry JSON path outside the uploaded package directory. Scenario filenames are bounded relative JSON basenames beside that registry; symlinks, traversal, mismatched package IDs and overlapping selected versions are rejected. A changed registry or scenario fingerprint invalidates an existing certification before deployment.
 

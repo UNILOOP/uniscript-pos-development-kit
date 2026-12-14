@@ -337,8 +337,8 @@
                 "catalog",
                 "reference",
                 "inbound",
-                "lifefile",
-                "epiq"
+                "epiq",
+                "lifefile"
             ],
             "events": [
                 "order.status.changed",
@@ -371,8 +371,20 @@
             "dispense_directives",
             "prescriber_full_name",
             "shipping_contacts",
-            "effective_date"
+            "effective_date",
+            "omit_catalog_name"
         ],
+        "bridge": {
+            "path": "schemas/bridge.json",
+            "maximum_bytes": 65536,
+            "required": [
+                "profile",
+                "operation",
+                "default",
+                "notice",
+                "controls"
+            ]
+        },
         "health": {
             "operation": "health.probe",
             "disabled": false

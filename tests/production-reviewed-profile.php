@@ -61,17 +61,14 @@ try {
     $check(! ConformanceProfile::productionAllowed($manifest['package_id'], '2.0.0'), 'An unreviewed Epiq major version has no production permission');
 
     mkdir($directory.'/reviewed', 0700);
-    $registry = json_decode(file_get_contents($root.'/fixtures/reviewed-conformance-registry.json'), true, 32, JSON_THROW_ON_ERROR);
+    $snapshot = ConformanceProfile::builtInRegistry($manifest['package_id'], $manifest['version']);
+    $registry = json_decode(file_get_contents($snapshot), true, 32, JSON_THROW_ON_ERROR);
     $profile = array_values(array_filter($registry['profiles'], static fn (array $entry): bool => $entry['package_id'] === $manifest['package_id']))[0];
     $registry = ['version' => 1, 'profiles' => [$profile]];
     $registryFile = $directory.'/reviewed/registry.json';
     $scenarioFile = $directory.'/reviewed/'.$profile['scenario_file'];
-    $scenarioBytes = file_get_contents($root.'/fixtures/'.$profile['scenario_file']);
+    $scenarioBytes = file_get_contents(dirname($snapshot).'/'.$profile['scenario_file']);
     $scenarios = json_decode($scenarioBytes, true, 32, JSON_THROW_ON_ERROR)['scenarios'];
-    $write($registryFile, $registry);
-    file_put_contents($scenarioFile, $scenarioBytes, LOCK_EX);
-    putenv('POS_KIT_CONFORMANCE_REGISTRY='.$registryFile);
-
     $build = $platform->enqueue('builds', ['execution_uuid' => 'reviewed-production-'.bin2hex(random_bytes(8)), 'source_sha256' => hash_file('sha256', $archive), 'package_id' => $manifest['package_id'], 'package_version' => $manifest['version']], $archive);
     $platform->work();
     $build = $platform->read('builds', $build['id']);
@@ -163,6 +160,9 @@ PHP;
     }
 
     $identity = [...$scope, 'operation' => 'identity.describe', 'input' => [], 'request_budget' => 0, 'deadline' => gmdate('Y-m-d\TH:i:s\Z', time() + 30)];
+    copy($snapshot, $registryFile);
+    file_put_contents($scenarioFile, $scenarioBytes, LOCK_EX);
+    putenv('POS_KIT_CONFORMANCE_REGISTRY='.$registryFile);
     $queued = $platform->enqueue('deployments', [...$deployInput, 'deployment_uuid' => 'stale-profile-'.bin2hex(random_bytes(8))]);
     file_put_contents($scenarioFile, $scenarioBytes."\n", LOCK_EX);
     $denied(fn () => $platform->invoke($identity), 'conformance_profile_changed_after_certification');
@@ -199,7 +199,7 @@ PHP;
     $denied(fn () => $platform->invoke($localScope), 'production_not_enabled');
     $localScope['environment'] = 'sandbox';
     $check($platform->invoke($localScope)->kind === 'success', 'The same reviewed package remains usable with a Sandbox connection locally');
-    $write($registryFile, $registry);
+    copy($snapshot, $registryFile);
 
     $identity['deadline'] = gmdate('Y-m-d\TH:i:s\Z', time() + 30);
     foreach (['source_sha256' => str_repeat('0', 64), 'executable_image_sha256' => str_repeat('0', 64), '_operations' => ['identity.describe']] as $field => $value) {

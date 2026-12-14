@@ -30,7 +30,7 @@ foreach ($manifest['operations'] as $operation) {
     $required[] = $operation['input_schema'];
     $required[] = $operation['output_schema'];
 }
-foreach (['configuration_schema', 'credential_schema'] as $field) {
+foreach (['configuration_schema', 'credential_schema', 'bridge'] as $field) {
     if (isset($manifest[$field])) {
         $required[] = $manifest[$field];
     }

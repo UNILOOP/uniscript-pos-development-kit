@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "profiles": [
+    {
+      "package_id": "uniscript/lifefile-v2",
+      "min_version": "2.2.0",
+      "max_version_exclusive": "3.0.0",
+      "scenario_file": "lifefile-api-v2-conformance.json",
+      "readiness_operation": "identity.describe",
+      "production_enabled": true
+    }
+  ]
+}

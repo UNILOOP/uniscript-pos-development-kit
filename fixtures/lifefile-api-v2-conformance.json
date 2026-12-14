@@ -1,4 +1,6 @@
 {
+  "package_id": "uniscript/lifefile-v2",
+  "scenarios": {
   "identity.describe": [
     {
       "input": [],
@@ -1187,4 +1189,5 @@
       "expected_calls": []
     }
   ]
+  }
 }

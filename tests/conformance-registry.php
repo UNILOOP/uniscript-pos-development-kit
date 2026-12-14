@@ -31,7 +31,21 @@ mkdir($root, 0700);
 mkdir($root.'/package', 0700);
 try {
     $check(ConformanceProfile::readinessOperation('uniscript/epiq-connect', '1.0.0') === 'identity.describe', 'Readiness needs no credentials or HTTP grant');
-    $check(strlen(ConformanceProfile::fingerprint('uniscript/epiq-connect', '1.0.0')) === 64, 'Reviewed profile has an immutable fingerprint');
+    foreach (['1.0.0', '1.0.2'] as $version) {
+        $check(ConformanceProfile::fingerprint('uniscript/epiq-connect', $version) === '58de42302965964b12228eb0b6ae1db2fb575842c473552517a84545c318ce4f', 'Original Epiq certificates keep their profile fingerprint');
+    }
+    foreach (['1.0.3', '1.1.0'] as $version) {
+        $check(ConformanceProfile::fingerprint('uniscript/epiq-connect', $version) === '11e5964c894a1eca4ac69c52a78885e06b2c89818c3c313e599b5019bfc3d20e', 'The reviewed Epiq allergy scenarios apply from 1.0.3');
+    }
+    $check(ConformanceProfile::fingerprint('uniscript/lifefile', '1.0.5') === null && ConformanceProfile::fingerprint('uniscript/lifefile-v2', '2.1.11') === null, 'Pre-registry certificates keep their original null fingerprints');
+    $check(strlen(ConformanceProfile::fingerprint('uniscript/lifefile-v2', '2.2.0')) === 64, 'LifeFile v2 now certifies against an immutable profile');
+    $check(! ConformanceProfile::productionAllowed('uniscript/lifefile-v2', '3.0.0'), 'An unreviewed LifeFile major cannot inherit legacy production approval');
+    foreach (['uniscript/lifefile-v2' => '2.2.0', 'uniscript/epiq-connect' => '1.1.0'] as $package => $version) {
+        $check(ConformanceProfile::productionAllowed($package, $version), 'Reviewed connector release has production scope');
+        $check(ConformanceProfile::readinessOperation($package, $version) === 'identity.describe', 'The connector does not need live credentials for readiness');
+        $check(ConformanceProfile::scenarios('health.probe', $package, 2, $version)[0]['kind'] === 'success', 'Health is certified independently from readiness');
+        $denied(fn () => ConformanceProfile::scenarios('undeclared.operation', $package, 2, $version), 'trusted_scenario_not_available:undeclared.operation');
+    }
     $check(ConformanceProfile::productionAllowed('uniscript/epiq-connect', '1.0.0'), 'Independently reviewed Epiq version has explicit production scope');
     $check(! ConformanceProfile::productionAllowed('uniscript/epiq-connect'), 'Production requires an exact reviewed package version');
     $check(! ConformanceProfile::productionAllowed('uniscript/epiq-connect', '2.0.0'), 'Unreviewed package version cannot inherit production scope');

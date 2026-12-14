@@ -21,7 +21,7 @@ final class ConformanceProfile
             return $fixtures[$operation] ?? throw new RuntimeException('trusted_scenario_not_available:'.$operation);
         }
         if ($packageId === 'uniscript/lifefile-v2') {
-            $fixtures = JsonDocument::decode(file_get_contents(dirname(__DIR__).'/tests/fixtures/lifefile-api-v2-conformance.json'), true);
+            $fixtures = JsonDocument::decode(file_get_contents(dirname(__DIR__).'/fixtures/lifefile-api-v2-conformance.json'), true)['scenarios'];
 
             return $fixtures[$operation] ?? throw new RuntimeException('trusted_scenario_not_available:'.$operation);
         }
@@ -226,23 +226,40 @@ final class ConformanceProfile
         }
 
         // The pre-registry LifeFile v2 profile retains its existing reviewed production scope.
-        return $packageId === 'uniscript/lifefile-v2';
+        return $packageId === 'uniscript/lifefile-v2' && self::builtInRegistry($packageId, $packageVersion, $packageRoot) === null;
+    }
+
+    /** The registry and scenario bytes are bound to issued certificates. Keep each snapshot immutable. */
+    public static function builtInRegistry(string $packageId, string $packageVersion, ?string $packageRoot = null): ?string
+    {
+        $directory = dirname(__DIR__).'/fixtures/';
+        $registries = self::reviewedDocument($directory.'registries.json', $packageRoot)[$packageId] ?? [];
+        $selected = $registries['default'] ?? null;
+        $since = '';
+        foreach ($registries as $minimum => $file) {
+            if ($minimum !== 'default' && version_compare($packageVersion, $minimum, '>=') && version_compare($minimum, $since, '>')) {
+                $since = $minimum;
+                $selected = $file;
+            }
+        }
+
+        return $selected === null ? null : $directory.$selected;
     }
 
     private static function reviewedProfile(string $packageId, string $packageVersion, ?string $packageRoot, ?array $reviewed = null): ?array
     {
         if ($reviewed !== null) {
             $profile = ReviewedConformance::validate($reviewed, $packageId, $packageVersion);
+
             return [...$profile, 'sha256' => ReviewedConformance::fingerprint($profile)];
         }
         $override = getenv('POS_KIT_CONFORMANCE_REGISTRY');
         $hasOverride = is_string($override) && $override !== '';
-        // The registry and scenario bytes are bound to issued certificates.
-        $usesUpdatedEpiqScenarios = $packageId === 'uniscript/epiq-connect' && $packageVersion !== ''
-            && version_compare($packageVersion, '1.0.3', '>=');
-        $builtInDirectory = $usesUpdatedEpiqScenarios ? 'fixtures/epiq-1-0-3' : 'fixtures';
-        $path = $hasOverride ? $override : dirname(__DIR__).'/'.$builtInDirectory.'/reviewed-conformance-registry.json';
-        if (is_string($override) && $override !== '' && $packageRoot === null) {
+        $path = $hasOverride ? $override : self::builtInRegistry($packageId, $packageVersion, $packageRoot);
+        if ($path === null) {
+            return null;
+        }
+        if ($hasOverride && $packageRoot === null) {
             throw new RuntimeException('conformance_package_root_required');
         }
         $registry = self::reviewedDocument($path, $packageRoot);
@@ -264,7 +281,7 @@ final class ConformanceProfile
             }
         }
         if ($selected === []) {
-            if (is_string($override) && $override !== '') {
+            if ($hasOverride) {
                 throw new RuntimeException('conformance_profile_not_registered');
             }
 
