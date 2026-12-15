@@ -4,6 +4,7 @@ declare(strict_types=1);
 require dirname(__DIR__).'/bootstrap.php';
 
 use UniScript\Integration\ConformanceProfile;
+use UniScript\Integration\DeveloperTools;
 use UniScript\Integration\Invocation;
 use UniScript\Integration\Manifest;
 use UniScript\Integration\PayloadLimits;
@@ -19,7 +20,8 @@ $manifest=Manifest::read($root);$assertions=0;$scenariosTested=0;
 function check(bool $condition,string $message):void{global $assertions;$assertions++;if(!$condition){throw new RuntimeException($message);}}
 function envelope(string $operation,array $input):array{return ['protocol_version'=>'1','invocation_id'=>'synthetic-invocation','command_id'=>'command','attempt_id'=>'attempt','correlation_id'=>'correlation','package_id'=>'uniscript/lifefile-v2','execution_revision'=>'revision','connection_id'=>'connection','organization_id'=>'organization','location_id'=>'location','environment'=>'local','actor_id'=>'actor','operation'=>$operation,'schema_version'=>'1','routing_revision'=>'1','configuration_revision'=>'1','mapping_revision'=>'1','credential_revision'=>'1','idempotency_key'=>'synthetic-key','deadline'=>gmdate('Y-m-d\TH:i:s\Z',time()+60),'request_budget'=>20,'input'=>$input,'service_grant'=>'pending'];}
 $host=new SyntheticHost;
-foreach($manifest['operations'] as $operation){foreach(ConformanceProfile::scenarios($operation['key'],$manifest['package_id'],2,'2.0.0') as $scenario){$scope=envelope($operation['key'],$scenario['input']);$scope['service_grant']=$host->grant($scope,['http.request','commands.propose']);$calls=[];$requests=[];$services=new ScopedServices(Invocation::fromArray($scope),static function(array $request)use($host,$scenario,&$calls,&$requests):array{$calls[]=$request['service'].'.'.$request['action'];$requests[]=$request;return ConformanceProfile::serviceResponse('uniscript/lifefile-v2',$scenario,$request,$host);});$result=(new Runtime($root,'revision'))->invoke(Invocation::fromArray($scope),$services);ConformanceProfile::verify($operation['key'],$scenario,$result,'uniscript/lifefile-v2',$calls,$requests);$scenariosTested++;}}
+$profile = DeveloperTools::localProfile($root, $manifest, str_repeat('a', 64));
+foreach($manifest['operations'] as $operation){foreach(ConformanceProfile::scenarios($operation['key'],$manifest['package_id'],$manifest['manifest_version'],$manifest['version'],$root,$profile) as $scenario){$scope=envelope($operation['key'],$scenario['input']);$scope['service_grant']=$host->grant($scope,['http.request','commands.propose']);$calls=[];$requests=[];$services=new ScopedServices(Invocation::fromArray($scope),static function(array $request)use($host,$scenario,&$calls,&$requests):array{$calls[]=$request['service'].'.'.$request['action'];$requests[]=$request;return ConformanceProfile::serviceResponse('uniscript/lifefile-v2',$scenario,$request,$host);});$result=(new Runtime($root,'revision'))->invoke(Invocation::fromArray($scope),$services);ConformanceProfile::verify($operation['key'],$scenario,$result,'uniscript/lifefile-v2',$calls,$requests);$scenariosTested++;}}
 check($scenariosTested>=55,'trusted_all_operation_scenarios');
 check(ConformanceProfile::readinessOperation('uniscript/lifefile-v2')==='identity.describe','no_vendor_probe_during_process_readiness');
 check(ConformanceProfile::readinessOperation('uniscript/lifefile')==='health.probe','legacy_readiness_preserved');

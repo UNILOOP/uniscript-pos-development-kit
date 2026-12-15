@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 require dirname(__DIR__).'/bootstrap.php';
 
+use UniScript\Integration\Archive;
 use UniScript\Integration\ConformanceProfile;
+use UniScript\Integration\DeveloperTools;
 use UniScript\Integration\Platform;
 use UniScript\Integration\Process;
 
@@ -46,13 +48,9 @@ try {
         $archive = $directory.'/epiq-connect.zip';
         Process::run([PHP_BINARY, $root.'/bin/package.php', $packageSource, $archive], 30);
     }
-    $zip = new ZipArchive;
-    $check($zip->open($archive) === true, 'Epiq source ZIP opens');
-    try {
-        $manifest = json_decode($zip->getFromName('integration.json'), true, 32, JSON_THROW_ON_ERROR);
-    } finally {
-        $zip->close();
-    }
+    $digest = hash_file('sha256', $archive);
+    $manifest = Archive::unpack($archive, $directory.'/source', $digest);
+    $bundle = DeveloperTools::localProfile($directory.'/source', $manifest, $digest);
     $check($manifest['package_id'] === 'uniscript/epiq-connect', 'The real Epiq package is required');
     putenv('POS_KIT_CONFORMANCE_REGISTRY');
     $check(ConformanceProfile::productionAllowed($manifest['package_id'], $manifest['version']), 'The built-in Epiq profile explicitly permits production runtime deployment');
@@ -67,9 +65,15 @@ try {
     $registry = ['version' => 1, 'profiles' => [$profile]];
     $registryFile = $directory.'/reviewed/registry.json';
     $scenarioFile = $directory.'/reviewed/'.$profile['scenario_file'];
-    $scenarioBytes = file_get_contents(dirname($snapshot).'/'.$profile['scenario_file']);
+    $scenarioBytes = $bundle === null
+        ? file_get_contents(dirname($snapshot).'/'.$profile['scenario_file'])
+        : json_encode(['package_id' => $manifest['package_id'], 'scenarios' => $bundle['scenarios']], JSON_THROW_ON_ERROR);
     $scenarios = json_decode($scenarioBytes, true, 32, JSON_THROW_ON_ERROR)['scenarios'];
-    $build = $platform->enqueue('builds', ['execution_uuid' => 'reviewed-production-'.bin2hex(random_bytes(8)), 'source_sha256' => hash_file('sha256', $archive), 'package_id' => $manifest['package_id'], 'package_version' => $manifest['version']], $archive);
+    // Use a disposable copy for the registry tampering and revocation tests below.
+    copy($snapshot, $registryFile);
+    file_put_contents($scenarioFile, $scenarioBytes, LOCK_EX);
+    putenv('POS_KIT_CONFORMANCE_REGISTRY='.$registryFile);
+    $build = $platform->enqueue('builds', ['execution_uuid' => 'reviewed-production-'.bin2hex(random_bytes(8)), 'source_sha256' => $digest, 'package_id' => $manifest['package_id'], 'package_version' => $manifest['version']], $archive);
     $platform->work();
     $build = $platform->read('builds', $build['id']);
     $check($build['status'] === 'succeeded', 'Real isolated Epiq build: '.json_encode($build));
@@ -144,25 +148,22 @@ PHP;
     }
     $check($ready, 'The synthetic broker is reachable');
     putenv('HOST_SERVICES_URL='.$endpoint);
-    foreach (['connection.test', 'orders.submit'] as $operation) {
+    foreach (['connection.test', 'orders.submit', ...(isset($scenarios['orders.reship']) ? ['orders.reship'] : [])] as $operation) {
         $scenario = $scenarios[$operation][0];
-        $scope = [...$scope, 'invocation_id' => 'reviewed-production-'.str_replace('.', '-', $operation), 'operation' => $operation, 'input' => $scenario['input'], 'request_budget' => count($scenario['expected_calls']), 'service_grant' => bin2hex(random_bytes(24)), 'deadline' => gmdate('Y-m-d\TH:i:s\Z', time() + 30)];
+        $scope = [...$scope, 'invocation_id' => 'reviewed-production-'.str_replace('.', '-', $operation), 'idempotency_key' => 'synthetic-'.$operation, 'operation' => $operation, 'input' => $scenario['input'], 'request_budget' => count($scenario['expected_calls']), 'service_grant' => bin2hex(random_bytes(24)), 'deadline' => gmdate('Y-m-d\TH:i:s\Z', time() + 30)];
         $write($directory.'/broker.json', ['invocation_id' => $scope['invocation_id'], 'grant' => $scope['service_grant'], 'operation' => $operation, 'sequence' => $scenario['expected_http_operations'], 'responses' => $scenario['servicesByOperation']]);
         file_put_contents($directory.'/calls.jsonl', '');
         $result = $platform->invoke($scope);
         $calls = array_map(static fn (string $line): array => json_decode($line, true, 32, JSON_THROW_ON_ERROR), file($directory.'/calls.jsonl', FILE_IGNORE_NEW_LINES));
         $check($result->kind === $scenario['kind'], 'Sandbox '.$operation.' executes through the production deployment and mock broker');
         $check(array_column(array_column(array_column($calls, 'arguments'), 'parameters'), 'operation_id') === $scenario['expected_http_operations'], 'The broker sees the reviewed '.$operation.' request sequence');
-        if ($operation === 'orders.submit') {
+        if (in_array($operation, ['orders.submit', 'orders.reship'], true)) {
             $check(($calls[1]['arguments']['body']['prescriptions'][0]['isAutoFlow'] ?? null) === true && ($calls[1]['arguments']['parameters']['patient_reference_handle'] ?? null) === 'synthetic-patient-handle', 'Canonical submission preserves autoflow and an opaque host-owned patient reference');
-            $check(($result->data['external_reference_handle'] ?? null) === 'synthetic-order-handle', 'Submission returns the synthetic host-owned order reference');
+            $check(($result->data['external_reference_handle'] ?? null) === $scenario['servicesByOperation']['createPrescriptions']['external_reference_handle'], 'Submission returns the synthetic host-owned order reference');
         }
     }
 
     $identity = [...$scope, 'operation' => 'identity.describe', 'input' => [], 'request_budget' => 0, 'deadline' => gmdate('Y-m-d\TH:i:s\Z', time() + 30)];
-    copy($snapshot, $registryFile);
-    file_put_contents($scenarioFile, $scenarioBytes, LOCK_EX);
-    putenv('POS_KIT_CONFORMANCE_REGISTRY='.$registryFile);
     $queued = $platform->enqueue('deployments', [...$deployInput, 'deployment_uuid' => 'stale-profile-'.bin2hex(random_bytes(8))]);
     file_put_contents($scenarioFile, $scenarioBytes."\n", LOCK_EX);
     $denied(fn () => $platform->invoke($identity), 'conformance_profile_changed_after_certification');

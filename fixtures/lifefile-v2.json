@@ -35,6 +35,7 @@
         "connection.test",
         "orders.validate",
         "orders.submit",
+        "orders.reship",
         "orders.reconcile",
         "orders.status.update",
         "orders.shipping.update",
@@ -75,7 +76,8 @@
         "createOrder": {
           "mode": "order",
           "operations": [
-            "orders.submit"
+            "orders.submit",
+            "orders.reship"
           ],
           "response": {
             "type": "success",

@@ -3,17 +3,31 @@
 declare(strict_types=1);
 require dirname(__DIR__).'/bootstrap.php';
 
+use UniScript\Integration\Archive;
+use UniScript\Integration\DeveloperTools;
 use UniScript\Integration\Platform;
 use UniScript\Integration\Process;
 
 $archive=$argv[1]??throw new InvalidArgumentException('source_zip_required');
-$zip=new ZipArchive();if($zip->open($archive)!==true){throw new InvalidArgumentException('source_zip_invalid');}
-try{$manifest=json_decode($zip->getFromName('integration.json'),true,32,JSON_THROW_ON_ERROR);}finally{$zip->close();}
-if(($manifest['package_id']??null)!=='uniscript/lifefile-v2'||!is_string($manifest['version']??null)){throw new InvalidArgumentException('source_identity_invalid');}
-$state=sys_get_temp_dir().'/lifefile-api-v2-platform-'.bin2hex(random_bytes(6));$platform=new Platform($state);
-$build=$platform->enqueue('builds',['execution_uuid'=>'lifefile-api-v2-'.bin2hex(random_bytes(8)),'source_sha256'=>hash_file('sha256',$archive),'package_id'=>'uniscript/lifefile-v2','package_version'=>$manifest['version']],$archive);
+$state = sys_get_temp_dir().'/lifefile-api-v2-platform-'.bin2hex(random_bytes(6));
+$platform = new Platform($state);
+$digest = hash_file('sha256', $archive);
+$manifest = Archive::unpack($archive, $state.'/source', $digest);
+if ($manifest['package_id'] !== 'uniscript/lifefile-v2') {
+    throw new InvalidArgumentException('source_identity_invalid');
+}
+$profile = DeveloperTools::localProfile($state.'/source', $manifest, $digest);
+if ($profile !== null) {
+    $profile['production_enabled'] = true;
+}
+$build=$platform->enqueue('builds',['execution_uuid'=>'lifefile-api-v2-'.bin2hex(random_bytes(8)),'source_sha256'=>$digest,'package_id'=>'uniscript/lifefile-v2','package_version'=>$manifest['version']],$archive);
 $platform->work();$build=$platform->read('builds',$build['id']);if($build['status']!=='succeeded'){throw new RuntimeException(json_encode($build));}
-$cert=$platform->enqueue('certifications',['execution_uuid'=>$build['execution_uuid'],'build_id'=>$build['id'],'source_sha256'=>$build['source_sha256'],'digests'=>$build['digests']]);$platform->work();$cert=$platform->read('certifications',$cert['id']);if($cert['status']!=='passed'||count($cert['certification_summary']['operations'])!==13){throw new RuntimeException(json_encode($cert));}
+$cert = $platform->enqueue('certifications', ['execution_uuid' => $build['execution_uuid'], 'build_id' => $build['id'], 'source_sha256' => $digest, 'digests' => $build['digests'], 'reviewed_profile' => $profile]);
+$platform->work();
+$cert = $platform->read('certifications', $cert['id']);
+if ($cert['status'] !== 'passed' || $cert['certification_summary']['operations'] !== array_column($manifest['operations'], 'key')) {
+    throw new RuntimeException(json_encode($cert));
+}
 $pdf=base64_encode('%PDF-1.7'.str_repeat(' ',8388608-8));
 $command=array_merge(['docker','run','--rm','-i'],UniScript\Integration\RuntimeProcess::flags(),['--env','PACKAGE_ROOT=/package','--env','EXECUTION_REVISION='.$build['execution_uuid'],'--env','SERVICE_TRANSPORT=stdio','--entrypoint','timeout','sha256:'.$build['digests']['executable_image_sha256'],'-s','KILL','30','php','-d','display_errors=0','/opt/kit/bin/invoke.php']);
 $scope=['protocol_version'=>'1','invocation_id'=>'synthetic-invocation','command_id'=>'command','attempt_id'=>'attempt','correlation_id'=>'correlation','package_id'=>'uniscript/lifefile-v2','execution_revision'=>$build['execution_uuid'],'connection_id'=>'connection','organization_id'=>'organization','location_id'=>'location','environment'=>'local','actor_id'=>'actor','operation'=>'lifefile.api.execute','schema_version'=>'1','routing_revision'=>'1','configuration_revision'=>'1','mapping_revision'=>'1','credential_revision'=>'1','idempotency_key'=>'synthetic-key','deadline'=>gmdate('Y-m-d\TH:i:s\Z',time()+30),'request_budget'=>1,'service_grant'=>'synthetic-grant','input'=>['operation_id'=>'appendOrderDocumentPages','parameters'=>['external_reference_handle'=>'synthetic-reference'],'body'=>['pdfBase64'=>$pdf]]];

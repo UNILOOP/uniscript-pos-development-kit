@@ -33,6 +33,14 @@ $accepted = $invoke('orders.submit', $order, ['idempotency_key' => 'same-lifefil
 check($accepted['kind'] === 'remote_acceptance', 'order_submit:'.json_encode($accepted));
 $reference = $runtime->lastEvidence()['external_references'][0];
 check($invoke('orders.submit', $order, ['idempotency_key' => 'same-lifefile-order']) === $accepted, 'duplicate_submit');
+if (isset($deployment['scenario_counts']['orders.reship'])) {
+    $replacement = JsonDocument::decode(file_get_contents($deployment['package_root'].'/scenarios.json'), true)['scenarios']['orders.reship'][0]['input'];
+    $key = ['idempotency_key' => 'reshipment:'.$replacement['order_id'].':'.$replacement['reshipment']['version']];
+    $reshipped = $invoke('orders.reship', $replacement, $key);
+    check($reshipped['kind'] === 'remote_acceptance' && $reshipped['data']['external_reference_handle'] !== $reference['handle'], 'distinct_replacement_order');
+    check($invoke('orders.reship', $replacement, $key) === $reshipped, 'duplicate_reshipment');
+    check($invoke('orders.reship', $order)['kind'] === 'validation_rejection' && ! $runtime->lastEvidence()['services'], 'reject_unapproved_order_before_http');
+}
 check($invoke('orders.reconcile', ['external_reference_handle' => $reference['handle']], ['idempotency_key' => 'same-lifefile-order'])['kind'] === 'remote_acceptance', 'reconcile');
 $event = ['eventId' => 'synthetic-lifefile-shipped', 'orderId' => $reference['reference'], 'practiceId' => $fixture['configuration']['practice_id'], 'rxStatus' => 'Shipped', 'trackingNumber' => 'SYNTHETIC-TRACKING', 'shipCarrier' => 'Synthetic carrier'];
 check($invoke('inbound.decode', ['authenticated_receipt' => true, 'receipt_handle' => 'lifefile-receipt', 'events' => [$event]])['kind'] === 'success', 'callback');
