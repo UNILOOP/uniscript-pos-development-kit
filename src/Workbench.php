@@ -88,6 +88,13 @@ final class Workbench
             throw new InvalidArgumentException('workbench_request_limit');
         }
 
+        if ($action === 'package.scenarios') {
+            $id = self::text($input, 'execution_revision');
+            $deployment = $this->store->transaction(static fn (array $state): array => $state['packages'][$id] ?? throw new InvalidArgumentException('package_not_found'));
+
+            return $this->runtime->runScenarios($deployment);
+        }
+
         return $this->store->transaction(function (array &$state) use ($action, $input): array {
             if ($action === 'connection.create') {
                 return $this->createConnection($state, $input);
@@ -1246,7 +1253,7 @@ final class Workbench
 
     private function packageSummary(array $package): array
     {
-        return ['execution_revision' => $package['execution_revision'], 'manifest' => $package['manifest'], 'source_sha256' => $package['source_sha256'], 'status' => $package['status'] ?? 'development_ready', 'configuration_schema' => $this->schema($package, 'configuration_schema'), 'credential_schema' => $this->schema($package, 'credential_schema'), 'resource_schemas' => array_map(fn (string $name): ?array => $this->schema($package, $name, true), array_combine(array_keys($package['manifest']['resource_schemas'] ?? []), array_keys($package['manifest']['resource_schemas'] ?? [])) ?: []), 'fixtures' => $this->fixtures($package)];
+        return ['execution_revision' => $package['execution_revision'], 'manifest' => $package['manifest'], 'source_sha256' => $package['source_sha256'], 'status' => $package['status'] ?? 'development_ready', 'configuration_schema' => $this->schema($package, 'configuration_schema'), 'credential_schema' => $this->schema($package, 'credential_schema'), 'resource_schemas' => array_map(fn (string $name): ?array => $this->schema($package, $name, true), array_combine(array_keys($package['manifest']['resource_schemas'] ?? []), array_keys($package['manifest']['resource_schemas'] ?? [])) ?: []), 'scenario_counts' => $package['scenario_counts'] ?? [], 'fixtures' => $this->fixtures($package)];
     }
 
     private function fixtures(array $package): array

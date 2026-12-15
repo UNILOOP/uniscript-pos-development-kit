@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "scenarios": {
+    "identity.describe": [
+      {"input": {}, "kind": "success", "expected_calls": []}
+    ],
+    "health.probe": [
+      {"input": {}, "kind": "success", "expected_calls": []}
+    ],
+    "configuration.validate": [
+      {"input": {"config": {}}, "kind": "success", "expected_calls": []},
+      {"input": {"config": false}, "kind": "validation_rejection", "expected_calls": []}
+    ],
+    "connection.test": [
+      {"input": {}, "kind": "success", "expected_calls": []}
+    ],
+    "inventory.refresh": [
+      {"input": {"trigger": "schedule"}, "kind": "success", "expected_calls": [], "expected_result_projection": {"data.trigger": "schedule"}}
+    ]
+  }
+}

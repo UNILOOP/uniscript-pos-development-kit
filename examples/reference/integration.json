@@ -58,6 +58,13 @@
             "required_capabilities": []
         },
         {
+            "key": "orders.reship",
+            "handler": "Reference\\Handler::run",
+            "input_schema": "schemas/input.json",
+            "output_schema": "schemas/output.json",
+            "required_capabilities": []
+        },
+        {
             "key": "orders.reconcile",
             "handler": "Reference\\Handler::run",
             "input_schema": "schemas/input.json",

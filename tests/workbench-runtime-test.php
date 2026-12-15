@@ -90,6 +90,8 @@ $oldSession = $workbench->openSession($connection['uuid'], 'sender.order.details
 $check($oldSession['execution_revision'] === $package['execution_revision'], 'Original order keeps its original UI artifact after activation');
 
 $toolPackage = $workbench->load(dirname(__DIR__).'/examples/tools');
+$simulation = $workbench->dispatch('package.scenarios', ['execution_revision' => $toolPackage['execution_revision']]);
+$check($simulation['status'] === 'passed' && ! $simulation['certified'] && $simulation['scenario_counts']['inventory.refresh'] === 1, 'Offline scenarios run without a connection or credentials');
 $tools = $workbench->dispatch('connection.create', ['execution_revision' => $toolPackage['execution_revision'], 'config' => [], 'credentials' => []]);
 $toolScope = ['connection_id' => $tools['uuid']];
 $check($workbench->dispatch('connection.health', $toolScope)['connection']['health_current'], 'Tool package exposes a working health check');

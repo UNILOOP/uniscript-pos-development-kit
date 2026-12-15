@@ -87,7 +87,8 @@
     },
     "synthetic.orders": {
       "operations": [
-        "orders.submit"
+        "orders.submit",
+        "orders.reship"
       ],
       "mode": "order"
     },

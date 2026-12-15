@@ -41,6 +41,19 @@ $use = static fn (Closure $verify): bool => (static function () use ($verify): b
     }
 })();
 $accepted = new UniScript\Integration\Result('remote_acceptance', 'accepted', ['external_reference_handle' => 'synthetic', 'detail' => $body]);
+$replacement = $profile;
+$replacement['scenarios']['orders.reship'] = $profile['scenarios']['orders.submit'];
+$check($use(static fn () => ReviewedConformance::validate($replacement, 'partner/new-pos', '1.0.0')), 'Reshipment with managed acceptance and validation rejection passes');
+$check(! $use(static fn () => ConformanceProfile::verify('orders.reship', ['kind' => 'remote_acceptance'], new UniScript\Integration\Result('remote_acceptance', 'accepted'), 'partner/new-pos')), 'Reshipment acceptance needs an external reference');
+foreach (['success only', 'no HTTP', 'no rejection'] as $case) {
+    $changed = $replacement;
+    match ($case) {
+        'success only' => $changed['scenarios']['orders.reship'][0]['kind'] = 'success',
+        'no HTTP' => $changed['scenarios']['orders.reship'][0]['expected_calls'] = [],
+        'no rejection' => array_pop($changed['scenarios']['orders.reship']),
+    };
+    $check(! $use(static fn () => ReviewedConformance::validate($changed, 'partner/new-pos', '1.0.0')), 'Reject reshipment with '.$case);
+}
 $check($use(static fn () => ConformanceProfile::verify('orders.submit', ['kind' => 'remote_acceptance', 'expected_result_projection' => ['data.detail' => $storedBody]], $accepted, 'partner/new-pos')), 'Result projections ignore object key order');
 $check(! $use(static fn () => ConformanceProfile::verify('orders.submit', ['kind' => 'remote_acceptance', 'expected_result_projection' => ['data.detail' => [...$storedBody, 'patient' => ['first' => 'Ada']]]], $accepted, 'partner/new-pos')), 'Result projections still reject a different value');
 $propose = static fn (array $event): array => ['service' => 'commands', 'action' => 'propose', 'arguments' => ['command' => 'normalized_event', 'receipt_handle' => 'receipt', 'event' => $event]];

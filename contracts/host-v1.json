@@ -74,6 +74,26 @@
         ],
         "custom_operations_require_certification_recipe": false,
         "tool_smoke_test": "automatic_without_required_input_or_services",
+        "reshipment": {
+            "operation": "orders.reship",
+            "optional": true,
+            "requires": "orders.submit",
+            "order_schema": "1.1",
+            "input": "reshipment",
+            "fields": [
+                "request_uuid",
+                "version",
+                "source_order_uuid",
+                "reason",
+                "original_reference_handle"
+            ],
+            "optional_fields": [
+                "original_reference_handle"
+            ],
+            "acceptance": "remote_acceptance",
+            "requires_managed_http": true,
+            "confirms_dispensing": false
+        },
         "order_schema": {
             "version": "1.1",
             "input": [
@@ -223,7 +243,13 @@
                     "event": {
                         "enum": [
                             "order.status.changed",
-                            "order.fulfillment.changed"
+                            "order.fulfillment.changed",
+                            "reshipment.requested",
+                            "reshipment.approved",
+                            "reshipment.dispensed",
+                            "reshipment.shipped",
+                            "reshipment.cancelled",
+                            "reshipment.failed"
                         ]
                     },
                     "services": {
@@ -342,7 +368,13 @@
             ],
             "events": [
                 "order.status.changed",
-                "order.fulfillment.changed"
+                "order.fulfillment.changed",
+                "reshipment.requested",
+                "reshipment.approved",
+                "reshipment.dispensed",
+                "reshipment.shipped",
+                "reshipment.cancelled",
+                "reshipment.failed"
             ],
             "services": [
                 "http.request",
@@ -722,6 +754,17 @@
         "inbound_profiles_reviewed_by_host": true,
         "independent_certification_required": true,
         "independent_profiles_internal_upload": true,
+        "bundled_scenarios": {
+            "path": "scenarios.json",
+            "version": 1,
+            "fields": [
+                "version",
+                "scenarios"
+            ],
+            "maximum_bytes": 262144,
+            "source_digest": "host",
+            "production_approval": "host"
+        },
         "standalone_tools": true,
         "independent_profile_exact_source": true,
         "independent_profile_max_bytes": 262144,

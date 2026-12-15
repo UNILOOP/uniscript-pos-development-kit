@@ -53,6 +53,15 @@ file_put_contents($root.'/schemas/configuration.json', json_encode($definition, 
 file_put_contents($root.'/schemas/credential.json', json_encode($empty, JSON_THROW_ON_ERROR));
 file_put_contents($root.'/schemas/state.json', json_encode($empty, JSON_THROW_ON_ERROR));
 check(Manifest::read($root)['manifest_version'] === 2, 'manifest v2 accepted');
+$reship = ['key' => 'orders.reship'] + $manifest['operations'][0];
+$v2 = [...$manifest, 'operations' => [...$manifest['operations'], $reship]];
+writeManifest($v2);
+check(in_array('orders.reship', array_column(Manifest::read($root)['operations'], 'key'), true), 'manifest v2 can extend submission with reshipment');
+writeManifest([...$original, 'operations' => [...$original['operations'], $reship]]);
+denied(fn () => Manifest::read($root));
+writeManifest([...$v2, 'operations' => array_values(array_filter($v2['operations'], static fn (array $operation): bool => $operation['key'] !== 'orders.submit'))]);
+denied(fn () => Manifest::read($root));
+writeManifest($manifest);
 ConfigurationSchema::validateValues($definition, ['label' => 'Synthetic', 'enabled' => true, 'amount' => 2.5]);
 check(true, 'typed scalar values');
 foreach ([['label' => 'Synthetic', 'amount' => 1.0], ['label' => 'Synthetic', 'extra' => true], ['label' => ''], ['enabled' => true], ['label' => null]] as $values) {

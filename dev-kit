@@ -28,6 +28,12 @@ case "$command_name" in
     mkdir -p workspace dist dev-fixtures sandbox-profiles
     compose run --build --rm --no-deps --user "$(id -u):$(id -g)" toolbox php bin/dev-kit.php new "$1" "/workspace/$2" "${3:-tools}" "/developer-fixtures/$(basename -- "$2").json"
     ;;
+  scenarios)
+    if [ "$#" -ne 1 ]; then printf 'Usage: ./dev-kit scenarios DIRECTORY\n' >&2; exit 1; fi
+    workspace_path "$1"
+    mkdir -p workspace dist dev-fixtures sandbox-profiles
+    compose run --build --rm --no-deps toolbox php bin/dev-kit.php scenarios "/workspace/$1"
+    ;;
   package)
     if [ "$#" -lt 2 ]; then printf 'Usage: ./dev-kit package DIRECTORY OUTPUT.zip\n' >&2; exit 1; fi
     workspace_path "$1"
@@ -44,6 +50,6 @@ case "$command_name" in
     compose --profile workbench down --volumes
     ;;
   *)
-    printf '%s\n' 'UniScript POS development kit' './dev-kit doctor | up | down | status | logs' './dev-kit new publisher/package DIRECTORY [template]' './dev-kit package DIRECTORY OUTPUT.zip' './dev-kit test [--docker]' './dev-kit reset --confirm-local-data-loss'
+    printf '%s\n' 'UniScript POS development kit' './dev-kit doctor | up | down | status | logs' './dev-kit new publisher/package DIRECTORY [template]' './dev-kit scenarios DIRECTORY' './dev-kit package DIRECTORY OUTPUT.zip' './dev-kit test [--docker]' './dev-kit reset --confirm-local-data-loss'
     ;;
 esac

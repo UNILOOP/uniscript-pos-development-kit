@@ -47,7 +47,7 @@ final class DevelopmentRuntime
             throw new RuntimeException('development_execution_unavailable');
         }
         $archive = $directory.'/source.zip';
-        Process::run([PHP_BINARY, dirname(__DIR__).'/bin/package.php', $root, $archive], 30);
+        $summary = JsonDocument::decode(Process::run([PHP_BINARY, dirname(__DIR__).'/bin/package.php', $root, $archive], 30), true);
         $hash = hash_file('sha256', $archive);
         Archive::unpack($archive, $directory.'/package', $hash);
         $platform = new Platform($this->state.'/platform');
@@ -60,6 +60,7 @@ final class DevelopmentRuntime
         $deployment = [
             'status' => 'development_ready', 'certified' => false, 'execution_revision' => $executionId,
             'manifest' => $manifest, 'package_root' => $directory.'/package', 'source_root' => $root, 'archive' => $archive,
+            'scenario_counts' => $summary['scenario_counts'],
             'source_sha256' => $hash, 'image_sha256' => $build['digests']['executable_image_sha256'], 'digests' => $build['digests'], 'build_id' => $build['id'],
         ];
         self::save($directory.'/deployment.json', $deployment);
@@ -67,7 +68,27 @@ final class DevelopmentRuntime
         return $deployment;
     }
 
-    public function invoke(array $deployment, string $operation, array $input, array $configuration = [], array $credentials = [], array $resources = [], array $scope = []): array
+    /** Reuse the isolated certifier's synthetic services without loading any sandbox transport. */
+    public function runScenarios(array $deployment): array
+    {
+        $deployment = $this->prepared($deployment);
+        $profile = DeveloperTools::localProfile($deployment['package_root'], $deployment['manifest'], $deployment['source_sha256'])
+            ?? throw new InvalidArgumentException('package_scenarios_missing');
+        $platform = new Platform($this->state.'/platform');
+        $job = $platform->enqueue('certifications', [
+            'execution_uuid' => $deployment['execution_revision'], 'build_id' => $deployment['build_id'],
+            'source_sha256' => $deployment['source_sha256'], 'digests' => $deployment['digests'], 'reviewed_profile' => $profile,
+        ]);
+        $platform->work();
+        $result = $platform->read('certifications', $job['id']);
+        if ($result['status'] !== 'passed') {
+            throw new RuntimeException('simulation_failed:'.($result['_diagnostic'] ?? $result['reason_code'] ?? 'unknown'));
+        }
+
+        return ['status' => 'passed', 'simulated' => true, 'certified' => false, 'scenario_counts' => $deployment['scenario_counts']];
+    }
+
+    private function prepared(array $deployment): array
     {
         $executionId = $deployment['execution_revision'] ?? '';
         self::execution($executionId);
@@ -79,7 +100,14 @@ final class DevelopmentRuntime
         if (($deployment['source_sha256'] ?? null) !== $stored['source_sha256'] || ($deployment['image_sha256'] ?? null) !== $stored['image_sha256']) {
             throw new RuntimeException('development_execution_binding_mismatch');
         }
-        $deployment = $stored;
+
+        return $stored;
+    }
+
+    public function invoke(array $deployment, string $operation, array $input, array $configuration = [], array $credentials = [], array $resources = [], array $scope = []): array
+    {
+        $deployment = $this->prepared($deployment);
+        $executionId = $deployment['execution_revision'];
         if (! in_array($operation, array_column($deployment['manifest']['operations'], 'key'), true)) {
             return (new Result('unsupported_operation', 'operation.unsupported'))->jsonSerialize();
         }

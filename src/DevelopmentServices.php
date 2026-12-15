@@ -56,7 +56,7 @@ final class DevelopmentServices
         $allowed = isset($operation['tool']) ? ($operation['tool']['services'] ?? []) : match ($this->envelope['operation']) {
             'identity.describe', 'configuration.validate', 'orders.validate' => [],
             'health.probe', 'connection.test' => ['http.request'],
-            'orders.submit', 'orders.reconcile', 'orders.status.update', 'orders.shipping.update' => ['http.request', 'resources.read'],
+            'orders.submit', 'orders.reship', 'orders.reconcile', 'orders.status.update', 'orders.shipping.update' => ['http.request', 'resources.read'],
             'catalog.preview' => ['http.request', 'resources.read'],
             'reference.refresh' => ['http.request', 'storage.read', 'storage.write'],
             'inbound.decode' => ['commands.propose'],

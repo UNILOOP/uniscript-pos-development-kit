@@ -18,7 +18,7 @@ Pharmacy self-service setup after a reviewed release is separate. Do not require
 
 ## Generic local testing
 
-Use developer-owned synthetic fixtures to model success, auth failure, validation rejection, rate limiting, malformed responses, timeout, accepted-then-lost and reconciliation. Fixture profiles are local-only and cannot authorize production egress or constitute independent certification. Keep fixtures independent from live credentials.
+Bundle [synthetic scenarios](testing-and-submission.md#bundled-scenarios) in `scenarios.json` to model success, auth failure, validation rejection, rate limiting, malformed responses, timeout, accepted-then-lost and reconciliation. Run `./dev-kit scenarios my-pos`. Interactive fixture profiles stay local. Keep live credentials outside both files.
 
 The current host registry remains governed. A structurally valid ZIP can still have unmet publisher/profile requirements. The export report calls these out; resolve them with UniScript before deployment. If an integration needs an unsupported authentication/protocol/operation, extend the versioned host contract and conformance tests instead of shipping a private workaround.
 

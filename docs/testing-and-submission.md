@@ -1,5 +1,31 @@
 # Testing and submission
 
+## Bundled scenarios
+
+Keep `scenarios.json` beside `integration.json`. Start with the [tools example](../examples/tools/scenarios.json) or the [complete order example](../examples/reference/scenarios.json). Supply synthetic data only. Never put live credentials, patient details, real documents or vendor references in scenarios.
+
+The file has exactly two fields. For a package that only declares `identity.describe`, the complete file looks like this.
+
+```json
+{
+  "version": 1,
+  "scenarios": {
+    "identity.describe": [
+      {"input": {}, "kind": "success", "expected_calls": []}
+    ]
+  }
+}
+```
+
+- Cover exactly the operations in the manifest. Each operation needs 1–100 cases and a positive outcome (`success` or `remote_acceptance`). The first identity case above is required for service-free readiness.
+- Each case supplies `input`, an expected result `kind` and the ordered `expected_calls` list. Include repeated calls. Cover every service declared for a tool and only those services.
+- Include a `validation_rejection` case for each declared `configuration.validate`, `orders.validate`, `orders.submit`, `orders.reship` and `inbound.decode`. Successful inbound decoding must call `commands.propose`.
+- Accepted order submissions, replacements, status updates and shipping updates must call `http.request`. [Reshipments](orders-and-mapping.md#reshipments) require a `remote_acceptance` case returning an external reference handle.
+- Use `services` for mock responses keyed by host service and `servicesByOperation` for HTTP responses keyed by vendor operation ID. Assert request bodies with `expected_http_body`, sequences with `expected_http_operations`, and selected fields with `expected_http_projection`, `expected_http_by_operation` or `expected_result_projection`. For example, `{"recovery.resubmit_allowed":false}` checks an uncertain outcome. Use `expected_proposals`, `expected_event` or `expected_events` for catalog and callback checks.
+- Keep both the file and the compact profile including host metadata within 256 KiB. The host derives the package ID, version, ZIP digest, readiness operation and production scope. Adding any of these to the file fails validation.
+
+Run `./dev-kit scenarios my-pos` to build and test with offline services. You can also use **Run scenarios** on a loaded ZIP in the [workbench](workbench.md). A local pass does not register endpoints or authorize a release.
+
 ## Test layers
 
 | Layer | Proves |
@@ -29,9 +55,9 @@ Never log credentials, clinical snapshots, OAuth tokens, raw vendor references o
 ./dev-kit package my-pos my-pos-1.0.0.zip
 ```
 
-This creates `dist/my-pos-1.0.0.zip` and `dist/my-pos-1.0.0.zip.report.json`. Export performs two deterministic packages and a real safe archive inspection. It does not pretend to run runtime/host installation tests: those fields remain explicitly not-run in an export-only report.
+This creates `dist/my-pos-1.0.0.zip` and a local `.report.json` with the digest and scenario counts. Export validates case coverage, builds twice and inspects the archive. Runtime simulation is a separate command.
 
-Submit the exact ZIP with its hash, contract version/hash, test results, requested capabilities/profiles and upgrade notes. Do not re-ZIP a containing directory or include the development kit, `workspace`, `dist`, Git metadata or secrets.
+Submit only the exported ZIP. Leave the report, developer fixtures, kit, Git metadata and secrets out of it. A corrected scenario or handler requires a new package version.
 
 Internal administration performs authoritative inspection, independent certification, approval and promotion. Verify the artifact hash matches your report. Do not claim production compatibility from an offline fixture run alone.
 
@@ -57,16 +83,14 @@ vendor/bin/pest --configuration=phpunit.packages.xml \
 
 Set the three `POS_KIT_TEST_DB_*` variables to the disposable database's connection details. The cache path must be absolute and nonexistent. Explicit empty `DB_URL` and `DB_SOCKET` prevent hidden connection overrides; the guard rejects a remote host, working database name, existing config cache or implicit credentials before destructive test setup. These suites create real local package containers and consume only the dedicated test `pos-packages` queue. They never start the scheduler or general queue. Remove only the dedicated database container when finished.
 
-## Reviewed control-plane scenarios
+## Compatibility for releases without bundled cases
 
 The control plane uses [the trusted registry index](../fixtures/registries.json) to select the latest matching snapshot for the package ID and version. The snapshot specifies the supported versions, scenario file and a readiness operation that runs without credentials or network services. Each declared handler needs a reviewed scenario. LifeFile v2 2.2.0 and Epiq Connect 1.1.0 use the built-in registry automatically. Upload the package ZIP without a separate scenario file.
 
 Keep snapshots and their scenarios immutable. When checks change, add another snapshot and a minimum version to the index. Older releases retain their original certificate fingerprints, including the pre-registry LifeFile releases.
 
-These files belong to the trusted development kit or operator configuration. Uploaded ZIPs cannot choose their own passing assertions. For an additional integration, the operator can set `POS_KIT_CONFORMANCE_REGISTRY` to an absolute registry JSON path outside the uploaded package directory. Scenario filenames are bounded relative JSON basenames beside that registry; symlinks, traversal, mismatched package IDs and overlapping selected versions are rejected. A changed registry or scenario fingerprint invalidates an existing certification before deployment.
+For these older releases, the operator can set `POS_KIT_CONFORMANCE_REGISTRY` to an absolute registry JSON path outside the uploaded package directory. Scenario filenames are bounded relative JSON basenames beside that registry. The registry rejects symlinks, traversal, mismatched package IDs and overlapping selected versions. A changed registry or scenario fingerprint invalidates an existing certification before deployment.
 
 New reviewed profiles must explicitly declare `production_enabled: true` to allow production deployments or invocations, including a pharmacy Sandbox connection on a production host. Omitting the flag keeps production disabled. The production guard binds the ready deployment to its passed certification, exact package version and reviewed profile fingerprint; changing the policy or scenarios requires recertification and new readiness. The existing reviewed LifeFile v2 profile retains its prior production scope. The envelope's `deployment_environment` field only identifies the target runtime and cannot grant production permission. To run the real Epiq production-scope regression locally, set `UNISCRIPT_EPIQ_PACKAGE` to its source directory or ZIP when running `php bin/check.php --docker`; the test uses synthetic data and a local mock broker.
 
-Scenarios can declare `servicesByOperation` for distinct vendor operation responses during a multi-step invocation, `expected_http_operations` for their order, `expected_http_projection` and `expected_http_by_operation` for exact safe request fields, and `expected_result_projection` for result checks. A read-only vendor reference response can be checked directly without inventing a storage revision. Keep all example accounts and patient/order values synthetic.
-
-Update the control plane with the reviewed registry alongside its SDK version before accepting a newly reviewed integration. This operator setup does not replace the pharmacy's health test, activation, credential management or the final internal approval of the exact uploaded ZIP.
+New integrations can ship their own scenarios and [profile declarations](profile-descriptors.md#release-scoped-declarations-contract-version-2) in the same ZIP without a new registry snapshot.

@@ -48,7 +48,7 @@ foreach (array_unique($tests) as $test) {
             $script = $test === 'workbench-lifefile-runtime-test' ? 'workbench-runtime-test.php' : 'workbench-catalog-runtime-test.php';
             $command = [PHP_BINARY, $root.'/tests/'.$script, getenv('UNISCRIPT_LIFEFILE_PACKAGE'), $root.'/fixtures/lifefile-v2.json'];
         }
-        if ($test === 'development-sandbox-http-test' && in_array('--docker', $argv, true)) {
+        if (in_array($test, ['development-sandbox-http-test', 'workbench-http-test'], true) && in_array('--docker', $argv, true)) {
             $command[] = '--docker';
         }
         if ($test === 'custom-ui-operations') {

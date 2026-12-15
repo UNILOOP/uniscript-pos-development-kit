@@ -21,7 +21,36 @@ $root = sys_get_temp_dir().'/pos-kit-authoring-'.bin2hex(random_bytes(8));
 mkdir($root, 0700);
 $starter = DeveloperTools::scaffold('acme/inventory', $root.'/inventory');
 $check($starter['template'] === 'tools' && $starter['local_fixture'] === null, 'Default project is a standalone tool');
-$check(DeveloperTools::export($root.'/inventory', $root.'/inventory.zip')['package_id'] === 'acme/inventory', 'Fresh tools scaffold exports without editing generated files');
+$inventory = DeveloperTools::export($root.'/inventory', $root.'/inventory.zip');
+$check($inventory['package_id'] === 'acme/inventory' && $inventory['scenario_counts']['inventory.refresh'] === 1, 'Fresh tools scaffold exports with runnable scenarios');
+$path = $root.'/inventory/scenarios.json';
+$bundle = json_decode(file_get_contents($path), true, flags: JSON_THROW_ON_ERROR);
+$manifest = Manifest::read($root.'/inventory');
+$subscription = $manifest;
+$subscription['operations'][array_key_last($subscription['operations'])]['tool']['event'] = 'reshipment.approved';
+file_put_contents($root.'/inventory/integration.json', json_encode($subscription, JSON_THROW_ON_ERROR));
+$check(Manifest::read($root.'/inventory')['operations'] === $subscription['operations'], 'A standalone tool can subscribe to reshipment notifications');
+$local = DeveloperTools::localProfile($root.'/inventory', $manifest, $inventory['source_sha256']);
+$check($local['production_enabled'] === false && $local['source_sha256'] === hash_file('sha256', $inventory['zip']), 'Local scenarios are bound to the ZIP without production authority');
+$extraService = $missingOperation = $bundle;
+$tooLarge = $bundle;
+$tooLarge['scenarios']['inventory.refresh'][0]['input']['value'] = str_repeat('a', 262100 - strlen(json_encode($bundle, JSON_THROW_ON_ERROR)));
+$extraService['scenarios']['inventory.refresh'][0]['expected_calls'] = ['http.request'];
+unset($missingOperation['scenarios']['inventory.refresh']);
+foreach ([
+    [...$bundle, 'production_enabled' => true], [...$bundle, 'package_id' => 'other/vendor'],
+    [...$bundle, 'source_sha256' => $inventory['source_sha256']], [...$bundle, 'version' => '1'],
+    $extraService, $missingOperation, $tooLarge, '{"version":1,"version":1,"scenarios":{}}',
+    str_repeat(' ', 262145).json_encode($bundle, JSON_THROW_ON_ERROR),
+] as $invalid) {
+    file_put_contents($path, is_string($invalid) ? $invalid : json_encode($invalid, JSON_THROW_ON_ERROR));
+    try {
+        DeveloperTools::export($root.'/inventory', $root.'/invalid.zip');
+        $check(false, 'Invalid scenarios cannot be exported');
+    } catch (RuntimeException $exception) {
+        $check(! file_exists($root.'/invalid.zip') && str_starts_with($exception->getMessage(), 'platform_command_failed'), 'Reject unsafe, oversized or incomplete bundle');
+    }
+}
 $project = $root.'/package';
 $created = DeveloperTools::scaffold('acme/custom-pos', $project, 'custom-ui');
 $check($created['package_id'] === 'acme/custom-pos', 'custom identity');
@@ -45,7 +74,7 @@ $archive = new ZipArchive;
 $check($archive->open($requested['zip']) === true && $archive->locateName($manifest['bridge']) !== false && $archive->locateName($manifest['ui']['entrypoint']) !== false, 'A custom publisher can export both a registered API form and static screens');
 $archive->close();
 $check(is_file($root.'/first.zip.report.json'), 'separate submission report');
-foreach ([['new', 'acme/custom', '../escaped'], ['package', '../escaped', 'result.zip'], ['package', 'package', '../escaped.zip']] as $arguments) {
+foreach ([['new', 'acme/custom', '../escaped'], ['scenarios', '../escaped'], ['package', '../escaped', 'result.zip'], ['package', 'package', '../escaped.zip']] as $arguments) {
     try {
         Process::run(['sh', dirname(__DIR__).'/dev-kit', ...$arguments], 5);
         throw new RuntimeException('Unsafe wrapper arguments accepted.');
@@ -81,6 +110,7 @@ $check(str_starts_with($endpoint['path'], '/pos-webhooks/'), 'a scaffolded custo
 $referenceExport = DeveloperTools::export($reference['directory'], $root.'/reference-export.zip');
 $referenceZip = new ZipArchive;
 $referenceZip->open($referenceExport['zip']);
+$check($referenceZip->getFromName('scenarios.json') === file_get_contents($reference['directory'].'/scenarios.json') && $referenceExport['scenario_counts']['orders.reship'] === 3, 'Reference ZIP includes its own reshipment cases');
 $check($referenceZip->locateName('second-vendor-fixture.json') === false && $referenceZip->locateName('fixtures/reference.json') === false, 'custom publisher export remains source-only without companion fixtures');
 $referenceZip->close();
 

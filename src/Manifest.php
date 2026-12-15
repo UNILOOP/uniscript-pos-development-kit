@@ -54,6 +54,9 @@ final class Manifest
                 JsonDocument::decode(file_get_contents($root.'/'.$operation[$field]), true);
             }
         }
+        if (isset($seen['orders.reship']) && ($version !== 2 || ! isset($seen['orders.submit']))) {
+            throw new InvalidArgumentException('manifest_reship_requires_v2_orders_submit');
+        }
         if ($version === 2) {
             $object = JsonDocument::decode($json);
             foreach (['configuration_schema' => false, 'credential_schema' => true] as $field => $credentials) {

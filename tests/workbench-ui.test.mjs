@@ -7,6 +7,9 @@ function workbenchUi() {
     class Element {
         constructor(tag) { this.tag = tag; this.children = []; this.textContent = ''; }
         append(...children) { this.children.push(...children); }
+        classList = {add() {}};
+        addEventListener(name, listener) { this[name] = listener; }
+        setAttribute(name, value) { this[name] = value; }
         querySelectorAll() { return []; }
     }
     const main = new Element('main');
@@ -15,12 +18,31 @@ function workbenchUi() {
     const source = readFileSync(new URL('../ui/workbench/workbench.js', import.meta.url), 'utf8')
         .replace(/^import .*?;\n/, '')
         .split("document.getElementById('refresh').addEventListener")[0];
-    const context = vm.createContext({document});
+    const context = vm.createContext({document, Node: Element});
     vm.runInContext(source, context);
     const frames = [];
     context.embedded = (...args) => frames.push(args);
     return {context, frames, Element, setState(value) { context.nextState = value; vm.runInContext('state = nextState;', context); delete context.nextState; }};
 }
+
+test('only a bundled version offers offline scenarios and sends its own execution ID', async () => {
+    const app = workbenchUi();
+    app.setState({sources: [], packages: [
+        {manifest: {}, execution_revision: 'legacy'},
+        {manifest: {}, execution_revision: 'current', scenario_counts: {'identity.describe': 1, 'orders.reship': 3}},
+    ]});
+    let rows, request;
+    app.context.table = (_parent, _headers, data) => { rows = data; };
+    app.context.action = (...args) => { request = args; };
+    app.context.packagesPage();
+    assert.equal(rows[0][3].children.length, 1);
+    const run = rows[1][3].children[0];
+    assert.equal(run.textContent, 'Run 4 scenarios');
+    await run.click();
+    assert.equal(request[0], 'package.scenarios');
+    assert.equal(request[1].execution_revision, 'current');
+    assert.match(request[2], /including 3 for reshipments/);
+});
 
 test('legacy diagnostics uses an explicit host fallback on every modern surface', () => {
     const app = workbenchUi();

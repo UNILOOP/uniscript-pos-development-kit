@@ -192,16 +192,8 @@ The kit accepts version 2 metadata for linting, deterministic ZIP creation and i
 
 ## Independent certification through internal admin
 
-Release declarations do not replace independent certification. Before building a new version 2 release, an authorized internal package approver uploads a **separate** reviewed synthetic certification JSON from the release card. It is not read from a package file. The reviewer confirms synthetic-only data, exact ZIP digest and production scope. After the profile is recorded, use the normal build, certification, execution approval, deployment and promotion controls.
+Ship [synthetic test cases](testing-and-submission.md#bundled-scenarios) in a root `scenarios.json` alongside `integration.json` and `host-requirements.json`. The administrator uploads one ZIP. UniScript validates coverage, binds the cases to its digest and manifest identity, selects the deployment scope and sends the profile to the certifier over the authenticated host channel. Only the host controls production access.
 
-The JSON has exactly these keys:
+The certifier exercises every declared handler against the isolated image and returns a fingerprint with the image digests. A release still needs approval and promotion. To change a bundled scenario, upload a new package version.
 
-- `version`: `1`.
-- `package_id`, `package_version`, `source_sha256`: match the quarantined release exactly; copy the digest shown in internal admin.
-- `readiness_operation`: `identity.describe`.
-- `production_enabled`: explicit boolean reviewed by the operator; `false` cannot authorize a production deployment.
-- `scenarios`: a map covering exactly every declared operation. Each operation has 1–100 synthetic cases with `input`, `kind`, and an exact `expected_calls` list. Every operation needs a successful case. Configuration validation, order validation/submission and inbound decoding also need rejection cases. Accepted writes must exercise `http.request`, and successful inbound decoding must exercise `commands.propose`. The first identity case uses empty input, succeeds, and calls no services.
-
-The maximum file size is 256 KiB. Optional assertion fields are `expected_event`, `expected_events`, `expected_http_body`, `expected_http_by_operation`, `expected_http_operations`, `expected_http_projection`, `expected_proposals`, `expected_result_projection`, `services`, and `servicesByOperation`. They use the same scenario format as the existing trusted conformance fixtures. See `tests/reviewed-conformance-docker.php` for a complete synthetic build/certification/deployment example with a new namespace.
-
-The certifier receives the reviewed profile over its authenticated host channel, checks its exact source scope and every declared handler against the isolated image, and returns a profile fingerprint with the normal image digests. The host verifies that fingerprint. The private profile stays outside package containers. Each new review has its own immutable fingerprint; it does not change old registry fingerprints or invalidate other vendors' certifications. Reviews cannot be replaced after a build; upload a corrected new release if the source or scenarios change. Existing baked-in reviewed profiles remain compatible.
+Older releases without bundled cases can use existing registry profiles or a separate operator review when required. Existing certificates keep their original fingerprints.

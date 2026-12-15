@@ -14,6 +14,7 @@ The entrypoint returns handlers receiving immutable `Invocation` and scoped `Ser
 | `reference.refresh` | Refresh versioned reference data |
 | `orders.validate` | Validate canonical order before submission |
 | `orders.submit` | One governed submission with durable acceptance semantics |
+| `orders.reship` | Optional [approved replacement](orders-and-mapping.md#reshipments) with separate identity and acceptance evidence |
 | `orders.reconcile` | Resolve uncertainty without blindly resubmitting |
 | `orders.status.update` | Authorized status action for an accepted order |
 | `orders.shipping.update` | Authorized shipping action for an accepted order |

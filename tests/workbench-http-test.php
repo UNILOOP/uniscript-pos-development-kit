@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use UniScript\Integration\DeveloperTools;
 use UniScript\Integration\StaticUi;
 use UniScript\Integration\Workbench;
 use UniScript\Integration\WorkbenchState;
@@ -30,11 +31,11 @@ if (! is_resource($process)) {
 }
 fclose($pipes[0]);
 
-function workbenchHttp(string $origin, string $path, string $method = 'GET', array $headers = [], ?string $body = null): array
+function workbenchHttp(string $origin, string $path, string $method = 'GET', array $headers = [], string|array|null $body = null, int $timeout = 10): array
 {
     $handle = curl_init($origin.$path);
     $responseHeaders = [];
-    curl_setopt_array($handle, [CURLOPT_RETURNTRANSFER => true, CURLOPT_CUSTOMREQUEST => $method, CURLOPT_HTTPHEADER => $headers, CURLOPT_CONNECTTIMEOUT => 2, CURLOPT_TIMEOUT => 10, CURLOPT_FOLLOWLOCATION => false, CURLOPT_PATH_AS_IS => true, CURLOPT_PROXY => '', CURLOPT_HEADERFUNCTION => static function ($handle, string $line) use (&$responseHeaders): int {
+    curl_setopt_array($handle, [CURLOPT_RETURNTRANSFER => true, CURLOPT_CUSTOMREQUEST => $method, CURLOPT_HTTPHEADER => $headers, CURLOPT_CONNECTTIMEOUT => 2, CURLOPT_TIMEOUT => $timeout, CURLOPT_FOLLOWLOCATION => false, CURLOPT_PATH_AS_IS => true, CURLOPT_PROXY => '', CURLOPT_HEADERFUNCTION => static function ($handle, string $line) use (&$responseHeaders): int {
         $parts = explode(':', $line, 2);
         if (count($parts) === 2) {
             $responseHeaders[strtolower(trim($parts[0]))] = trim($parts[1]);
@@ -77,6 +78,16 @@ try {
     workbenchCheck(str_contains(strtolower($state['headers']['set-cookie']), 'httponly') && str_contains(strtolower($state['headers']['set-cookie']), 'samesite=strict'), 'Session cookie strict and inaccessible to scripts');
     workbenchCheck(! str_contains($state['body'], 'vault.key') && ! str_contains($state['body'], $directory), 'State response excludes private filesystem paths');
     $headers = ['Cookie: '.$cookie, 'Content-Type: application/json', 'X-CSRF-Token: '.$json['csrf']];
+    if (in_array('--docker', $argv, true)) {
+        DeveloperTools::scaffold('acme/replacements', $directory.'/replacement', 'reference');
+        $source = DeveloperTools::export($directory.'/replacement', $directory.'/replacement.zip');
+        $uploaded = workbenchHttp($origin, '/api/upload', 'POST', ['Cookie: '.$cookie, 'X-CSRF-Token: '.$json['csrf']], ['package' => new CURLFile($source['zip'])], 180);
+        $loaded = json_decode($uploaded['body'], true, 32, JSON_THROW_ON_ERROR);
+        workbenchCheck($uploaded['status'] === 200 && $loaded['source_sha256'] === $source['source_sha256'] && $loaded['scenario_counts']['orders.reship'] === 3, 'One ZIP discovers the reshipment scenarios');
+        $simulation = workbenchHttp($origin, '/api/action', 'POST', $headers, json_encode(['action' => 'package.scenarios', 'arguments' => ['execution_revision' => $loaded['execution_revision']]], JSON_THROW_ON_ERROR), 180);
+        $result = json_decode($simulation['body'], true, 32, JSON_THROW_ON_ERROR);
+        workbenchCheck($simulation['status'] === 200 && $result['status'] === 'passed' && ! $result['certified'] && $result['scenario_counts'] === $source['scenario_counts'], 'Uploaded ZIP passes synthetic scenarios without an external fixture');
+    }
     $response = workbenchHttp($origin, '/api/action', 'POST', ['Cookie: '.$cookie], '{}');
     workbenchCheck($response['status'] === 403, 'POST requires CSRF');
     $response = workbenchHttp($origin, '/api/action', 'POST', [...$headers, 'Origin: https://malicious.example'], '{}');

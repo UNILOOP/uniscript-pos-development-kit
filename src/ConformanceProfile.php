@@ -16,7 +16,7 @@ final class ConformanceProfile
             return $profile['scenarios'][$operation] ?? throw new RuntimeException('trusted_scenario_not_available:'.$operation);
         }
         if ($packageId === 'uniscript/reference-pos') {
-            $fixtures = JsonDocument::decode(file_get_contents(dirname(__DIR__).'/fixtures/reference-conformance.json'), true);
+            $fixtures = JsonDocument::decode(file_get_contents(dirname(__DIR__).'/examples/reference/scenarios.json'), true)['scenarios'];
 
             return $fixtures[$operation] ?? throw new RuntimeException('trusted_scenario_not_available:'.$operation);
         }
@@ -202,7 +202,7 @@ final class ConformanceProfile
         if ($operation === 'identity.describe' && ($result->data['package_id'] ?? null) !== $packageId) {
             throw new RuntimeException('conformance_identity');
         }
-        if ($result->kind === 'remote_acceptance' && in_array($operation, ['orders.submit', 'orders.reconcile', 'orders.status.update', 'orders.shipping.update'], true) && (! is_string($result->data['external_reference_handle'] ?? null) || $result->data['external_reference_handle'] === '')) {
+        if ($result->kind === 'remote_acceptance' && in_array($operation, ['orders.submit', 'orders.reship', 'orders.reconcile', 'orders.status.update', 'orders.shipping.update'], true) && (! is_string($result->data['external_reference_handle'] ?? null) || $result->data['external_reference_handle'] === '')) {
             throw new RuntimeException('conformance_acceptance_reference');
         }
         if (in_array($operation, ['catalog.preview', 'inbound.decode'], true) && ($result->data['applied'] ?? null) !== false) {

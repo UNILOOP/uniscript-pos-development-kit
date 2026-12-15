@@ -13,12 +13,13 @@ git clone https://github.com/uniloop/uniscript-pos-development-kit.git
 cd uniscript-pos-development-kit
 ./dev-kit doctor
 ./dev-kit new acme/example-pos example-pos
+./dev-kit scenarios example-pos
 ./dev-kit up
 ```
 
-Open **http://127.0.0.1:19100**. Select your workspace package, create a connection, run the health and connection tests, and activate it. Invoke `inventory.refresh` with `{}`. This offline example runs inside the isolated worker. Edit the matching key in `integration.json` and `src/runtime.php` to build your own tool.
+Open **http://127.0.0.1:19100**. Select your workspace package and choose **Build and load**. Use **Run scenarios** to exercise the package offline without a connection. To try it manually, create a connection, run the health and connection tests, activate it and invoke `inventory.refresh` with `{}`. Edit the matching key in `integration.json`, `src/runtime.php` and [`scenarios.json`](examples/tools/scenarios.json) to build your own tool.
 
-Use `./dev-kit new acme/order-pos order-pos reference` for the full catalog, order, mapping, sender and callback example.
+Use `./dev-kit new acme/order-pos order-pos reference` for the full catalog, order, [reshipment](docs/orders-and-mapping.md#reshipments), mapping, sender and callback example. Run `./dev-kit scenarios order-pos` to check every handler.
 
 Inside UniScript, start with `cd pos-packages/developer-kit` instead. The public kit runs without private application source.
 
@@ -28,7 +29,7 @@ Inside UniScript, start with `cd pos-packages/developer-kit` instead. The public
 ./dev-kit package example-pos example-pos-1.0.0.zip
 ```
 
-Artifacts appear in `dist/`. Upload the ZIP through internal POS package administration. Its separate `.report.json` identifies checks actually run. Publisher/profile registration, independent certification, internal approval and promotion remain UniScript's responsibility.
+Upload only `dist/example-pos-1.0.0.zip` through internal POS package administration. The [synthetic scenarios](docs/testing-and-submission.md#bundled-scenarios) travel inside it. Keep the local `.report.json` for your records. UniScript verifies the ZIP and controls certification, approval and promotion.
 
 ## Commands
 
@@ -40,6 +41,7 @@ Artifacts appear in `dist/`. Upload the ZIP through internal POS package adminis
 | `./dev-kit status` | Inspect services |
 | `./dev-kit logs` | Last 100 log lines |
 | `./dev-kit new acme/my-pos my-pos [template]` | Scaffold in `workspace/my-pos`; templates include tools (default), reference, starter and custom-ui |
+| `./dev-kit scenarios my-pos` | Build the package and run all bundled cases with simulated services |
 | `./dev-kit package my-pos my-pos.zip` | Inspect and deterministically export |
 | `./dev-kit test [--docker]` | Run checks, optionally real container execution |
 | `./dev-kit reset --confirm-local-data-loss` | Explicitly remove this project's private volumes |

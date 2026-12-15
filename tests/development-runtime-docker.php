@@ -36,6 +36,12 @@ $accepted = $invoke('orders.submit', $order, ['idempotency_key' => 'one-order'])
 check($accepted['kind'] === 'remote_acceptance', 'submit');
 $reference = $runtime->lastEvidence()['external_references'][0];
 check($invoke('orders.submit', $order, ['idempotency_key' => 'one-order']) === $accepted, 'duplicate_submit');
+$replacement = JsonDocument::decode(file_get_contents($deployment['package_root'].'/scenarios.json'), true)['scenarios']['orders.reship'][0]['input'];
+$replacementKey = ['idempotency_key' => 'reshipment:'.$replacement['order_id'].':2'];
+$reshipped = $invoke('orders.reship', $replacement, $replacementKey);
+check($reshipped['kind'] === 'remote_acceptance' && $reshipped !== $accepted, 'separate_replacement_reference');
+check($invoke('orders.reship', $replacement, $replacementKey) === $reshipped, 'duplicate_reshipment');
+check($invoke('orders.reship', $order)['kind'] === 'validation_rejection' && ! $runtime->lastEvidence()['services'], 'reject_unapproved_order_before_http');
 check($invoke('orders.submit', [...$order, 'scenario' => 'accepted_then_lost'], ['idempotency_key' => 'unknown-order'])['kind'] === 'unknown_remote_outcome', 'unknown_acceptance');
 check($invoke('orders.reconcile', $order, ['idempotency_key' => 'unknown-order'])['kind'] === 'remote_acceptance', 'reconcile_without_resubmit');
 check($invoke('orders.status.update', ['external_reference_handle' => $reference['handle'], 'status' => 'in_progress'])['kind'] === 'remote_acceptance', 'status_action');
@@ -58,7 +64,7 @@ $certification = $platform->enqueue('certifications', ['execution_uuid' => $depl
 $platform->work();
 $certification = $platform->read('certifications', $certification['id']);
 check($certification['status'] === 'passed', 'independent_reviewed_reference_conformance:'.($certification['_diagnostic'] ?? ''));
-check(count($certification['certification_summary']['operations']) === 13, 'all_reference_operations_certified');
+check($certification['certification_summary']['operations'] === array_column($deployment['manifest']['operations'], 'key'), 'all_reference_operations_certified');
 $release = $platform->enqueue('deployments', ['deployment_uuid' => 'reference-deployment-'.bin2hex(random_bytes(8)), 'execution_uuid' => $deployment['execution_revision'], 'certification_id' => $certification['id'], 'environment' => 'local', 'digests' => $deployment['digests']]);
 $platform->work();
 $release = $platform->read('deployments', $release['id']);

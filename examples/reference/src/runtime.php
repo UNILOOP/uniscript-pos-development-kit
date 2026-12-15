@@ -80,6 +80,25 @@ return [
     'connection.test' => static fn (Invocation $invocation, Services $services): Result => $configuration($invocation)->kind === 'success' ? $http($invocation, $services, 'synthetic.health') : $configuration($invocation),
     'orders.validate' => static fn (Invocation $invocation, Services $services): Result => $order($invocation),
     'orders.submit' => static fn (Invocation $invocation, Services $services): Result => $order($invocation)->kind === 'success' ? $http($invocation, $services, 'synthetic.orders', ['order_id' => $invocation->input()['order_id'], 'scenario' => $invocation->input()['scenario'] ?? 'accepted']) : $order($invocation),
+    'orders.reship' => static function (Invocation $invocation, Services $services) use ($order, $http): Result {
+        $input = $invocation->input();
+        $request = $input['reshipment'] ?? [];
+        $medications = $input['order']['medications'] ?? [];
+        if (($input['canonical_order_version'] ?? null) !== '1.1' || ($request['request_uuid'] ?? null) !== ($input['order_id'] ?? null)
+            || ! is_int($request['version'] ?? null) || $request['version'] < 1 || empty($request['source_order_uuid'])
+            || ! is_array($medications) || ! $medications || $order($invocation)->kind !== 'success') {
+            return new Result('validation_rejection', 'reference.reshipment_invalid');
+        }
+        $lines = [];
+        foreach ($medications as $line) {
+            if (empty($line['line_key']) || ! is_numeric($line['quantity'] ?? null) || $line['quantity'] <= 0) {
+                return new Result('validation_rejection', 'reference.reshipment_line_invalid');
+            }
+            $lines[] = ['line_key' => $line['line_key'], 'quantity' => $line['quantity']];
+        }
+
+        return $http($invocation, $services, 'synthetic.orders', ['order_id' => $request['request_uuid'], 'items' => $lines]);
+    },
     'orders.reconcile' => static fn (Invocation $invocation, Services $services): Result => $http($invocation, $services, 'synthetic.reconcile'),
     'orders.status.update' => static fn (Invocation $invocation, Services $services): Result => isset($invocation->input()['external_reference_handle'], $invocation->input()['status']) ? $http($invocation, $services, 'synthetic.status', ['status' => $invocation->input()['status']]) : new Result('validation_rejection', 'reference.action_invalid'),
     'orders.shipping.update' => static fn (Invocation $invocation, Services $services): Result => isset($invocation->input()['external_reference_handle'], $invocation->input()['shipping']) ? $http($invocation, $services, 'synthetic.shipping', ['shipping' => $invocation->input()['shipping']]) : new Result('validation_rejection', 'reference.action_invalid'),

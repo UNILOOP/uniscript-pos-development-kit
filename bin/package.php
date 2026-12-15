@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 require dirname(__DIR__).'/bootstrap.php';
 
+use UniScript\Integration\DeveloperTools;
 use UniScript\Integration\Manifest;
 
 $root = realpath($argv[1] ?? '') ?: throw new InvalidArgumentException('usage: php bin/package.php PACKAGE OUTPUT.zip');
@@ -56,4 +57,6 @@ foreach ($files as $name => $path) {
     $zip->setExternalAttributesName($name, ZipArchive::OPSYS_UNIX, 0100644 << 16);
 }
 $zip->close();
-echo json_encode(['package_id' => $manifest['package_id'], 'version' => $manifest['version'], 'source_sha256' => hash_file('sha256', $output), 'file_count' => count($files)], JSON_THROW_ON_ERROR)."\n";
+$digest = hash_file('sha256', $output);
+$profile = DeveloperTools::localProfile($root, $manifest, $digest);
+echo json_encode(['package_id' => $manifest['package_id'], 'version' => $manifest['version'], 'source_sha256' => $digest, 'file_count' => count($files), 'scenario_counts' => array_map('count', $profile['scenarios'] ?? [])], JSON_THROW_ON_ERROR)."\n";

@@ -5,6 +5,8 @@ Run `./dev-kit new acme/my-pos my-pos`. Edit `workspace/my-pos`. Use `src/` for 
 ## Files
 
 - `integration.json`: identity/version/runtime, operations, schema references and optional UI declaration.
+- [`scenarios.json`](testing-and-submission.md#bundled-scenarios) contains synthetic cases for every operation. The default tools and reference templates include working examples.
+- [`host-requirements.json`](profile-descriptors.md#release-scoped-declarations-contract-version-2) can declare the package's managed endpoints, connection checks and callback policies.
 - `composer.json` plus `composer.lock`: reproducible supported graph. The local standard profile currently supports dependency-free PHP with `require.php: ^8.4`, no third-party packages, install hooks or repositories.
 - `src/runtime.php`: an operation-to-handler map. Handlers accept `Invocation` and `Services`, returning `Result`.
 - `schemas/*.json`: supported input/output, configuration, credential and typed resource definitions.
@@ -37,7 +39,7 @@ Never embed `.env`, credentials, Git metadata, binaries or unsupported dependenc
 
 Development directories (`tests`, `test`, `fixtures`, `dev-fixtures`, `var`, `dist`, `coverage`, `node_modules`) and Git/editor/CI metadata are excluded. Frontend package-manager manifests/locks and export reports are also excluded. Put runtime-required lookup JSON under `src/` or `resources/`, not an excluded development directory. Declaring an excluded path as an entrypoint/schema fails export. `.env` is refused rather than packaged.
 
-The reference scaffolder also creates a matching offline companion fixture in `dev-fixtures/`. Edit it to model your vendor; it stays outside the source ZIP. Restart/reload the workbench to read changed trusted fixture data.
+The reference scaffolder also creates a companion fixture in `dev-fixtures/` for interactive setup, mapping and callback examples. Edit it to model your vendor and reload the workbench. It stays on your machine. The bundled checks run directly from `scenarios.json` without a companion fixture.
 
 ## Add a tool
 
@@ -66,13 +68,13 @@ The default `tools` template runs offline. Open its connection in the workbench 
 - A label creates a queued action. Omit the page to show it inline. Use `action: false` for background-only work, `queue: false` for an immediate manual action, and `delay` in seconds for queued actions, schedules or order events.
 - A schedule uses five UTC cron fields. The hosted scheduler queues one run per due connection per minute. The local workbench simulates manual runs.
 - A webhook name creates an endpoint option on the connection. Sign the raw request body with HMAC-SHA256 and send the lowercase hexadecimal digest in `X-HMAC-Signature`. The handler receives `events` and a `receipt_handle`. Choose `authentication` to use basic or header-secret authentication instead.
-- An `event` can be `order.status.changed` or `order.fulfillment.changed`. Its input contains the event name, order UUID and status for that connection only.
+- Use `event` for `order.status.changed`, `order.fulfillment.changed` or a [reshipment event](orders-and-mapping.md#reshipments). The host contract lists supported names in `manifest.tool.events`.
 - Manual forms use an inline `input` schema with the same flat field types as the settings schema. Read `values`, `config` and `trigger` from the input. Keep required inputs on manual-only tools.
 - Declare the host calls in `services`. For example, to read approved shipping data, request `resources.read` with `{"resource":"mapping","key":"shipping_mapping","reference":"ground"}`. Create the corresponding mapping fixture in the workbench.
 - Declare `health.probe` with `"health": true`, or omit the probe and declare `"health": false`. Keep `configuration.validate`. The host retains independent connection verification for remote accounts.
 - Return `success` with a stable, non-sensitive reason code. Run history contains metadata only. Check the vendor before repeating an operation with an unknown outcome.
 
-The [host contract](../contracts/host-v1.json) publishes the tool JSON Schema at `manifest.tool.schema`, optional order fields, triggers, host services and limits. Download the same definitions from the UniScript website at `/docs/pos`. Simple tools qualify for automatic checks. Tools requiring input or host calls need independently reviewed scenarios covering each requested service.
+The [host contract](../contracts/host-v1.json) publishes the tool JSON Schema at `manifest.tool.schema`, optional order fields, triggers, host services and limits. Download the same definitions from the UniScript website at `/docs/pos`. Include each declared service in at least one case for that tool.
 
 ## Add a form for a registered API connector
 

@@ -32,20 +32,22 @@ final class ReviewedConformance
                 ) {
                     throw new RuntimeException('reviewed_conformance_scenarios_invalid');
                 }
-                if (($scenario['kind'] === 'remote_acceptance' && in_array($operation, ['orders.submit', 'orders.status.update', 'orders.shipping.update'], true) && ! in_array('http.request', $scenario['expected_calls'], true))
+                if (($scenario['kind'] === 'remote_acceptance' && in_array($operation, ['orders.submit', 'orders.reship', 'orders.status.update', 'orders.shipping.update'], true) && ! in_array('http.request', $scenario['expected_calls'], true))
                     || ($operation === 'inbound.decode' && $scenario['kind'] === 'success' && ! in_array('commands.propose', $scenario['expected_calls'], true))) {
                     throw new RuntimeException('reviewed_conformance_service_evidence_required');
                 }
                 foreach ($scenario['expected_calls'] as $call) {
-                    if (! is_string($call) || ! in_array($call, HostContract::read()['runtime']['host_services'], true)) {
+                    $services ??= HostContract::read()['runtime']['host_services'];
+                    if (! is_string($call) || ! in_array($call, $services, true)) {
                         throw new RuntimeException('reviewed_conformance_scenarios_invalid');
                     }
                 }
             }
-            if (array_intersect(['success', 'remote_acceptance'], array_column($scenarios, 'kind')) === []) {
+            $positive = $operation === 'orders.reship' ? ['remote_acceptance'] : ['success', 'remote_acceptance'];
+            if (array_intersect($positive, array_column($scenarios, 'kind')) === []) {
                 throw new RuntimeException('reviewed_conformance_positive_case_required');
             }
-            if (in_array($operation, ['configuration.validate', 'orders.validate', 'orders.submit', 'inbound.decode'], true) && ! in_array('validation_rejection', array_column($scenarios, 'kind'), true)) {
+            if (in_array($operation, ['configuration.validate', 'orders.validate', 'orders.submit', 'orders.reship', 'inbound.decode'], true) && ! in_array('validation_rejection', array_column($scenarios, 'kind'), true)) {
                 throw new RuntimeException('reviewed_conformance_rejection_required');
             }
         }

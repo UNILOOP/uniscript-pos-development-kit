@@ -81,6 +81,40 @@ final class DeveloperTools
         return ['package_id' => $identity, 'template' => $template, 'directory' => $destination, 'local_fixture' => $template === 'reference' ? $fixtureOutput : null];
     }
 
+    /** Build a simulation-only profile from the package's cases. Identity and approval stay host-owned. */
+    public static function localProfile(string $root, array $manifest, string $digest): ?array
+    {
+        $schema = HostContract::read()['onboarding']['bundled_scenarios'];
+        $path = $root.'/'.$schema['path'];
+        if (! file_exists($path) && ! is_link($path)) {
+            return null;
+        }
+        if (is_link($path) || ! is_file($path) || filesize($path) > $schema['maximum_bytes']) {
+            throw new InvalidArgumentException('scenarios_file_invalid');
+        }
+        $document = JsonDocument::decode(file_get_contents($path), true);
+        if (($document['version'] ?? null) !== $schema['version'] || ! is_array($document['scenarios'] ?? null)
+            || array_diff(array_keys($document), $schema['fields']) !== []) {
+            throw new InvalidArgumentException('scenarios_fields_invalid');
+        }
+        $profile = ReviewedConformance::validate([
+            'version' => 1, 'package_id' => $manifest['package_id'], 'package_version' => $manifest['version'],
+            'source_sha256' => $digest, 'readiness_operation' => 'identity.describe', 'production_enabled' => false,
+            'scenarios' => $document['scenarios'],
+        ], $manifest['package_id'], $manifest['version'], $digest, array_column($manifest['operations'], 'key'));
+        foreach ($manifest['operations'] as $operation) {
+            if (isset($operation['tool'])) {
+                $services = $operation['tool']['services'] ?? [];
+                $calls = array_merge(...array_column($profile['scenarios'][$operation['key']], 'expected_calls'));
+                if (array_diff($services, $calls) || array_diff($calls, $services)) {
+                    throw new InvalidArgumentException('scenarios_tool_services_invalid:'.$operation['key']);
+                }
+            }
+        }
+
+        return $profile;
+    }
+
     public static function export(string $source, string $output): array
     {
         $root = realpath($source);
@@ -119,6 +153,7 @@ final class DeveloperTools
                 'version' => $manifest['version'],
                 'source_sha256' => $summary['source_sha256'],
                 'file_count' => $summary['file_count'],
+                'scenario_counts' => $summary['scenario_counts'],
                 'contract_sha256' => is_file($contract) ? hash_file('sha256', $contract) : null,
                 'checks' => ['archive_intake' => 'passed', 'deterministic_zip' => 'passed', 'isolated_runtime' => 'not_run_by_export', 'uniscript_installation' => 'not_run_by_export'],
                 'scope' => 'local_source_validation_only',

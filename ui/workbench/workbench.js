@@ -267,7 +267,16 @@ function packagesPage() {
     const list = card('Loaded versions', 'Development builds are not independent certification or approval. Your exported ZIP still goes through UniScript internal review.');
     table(list, ['Package', 'Version', 'Local build', 'Actions'], state.packages.map((pkg) => {
         const name = element('div', pkg.manifest.display_name); name.append(element('small', pkg.manifest.package_id));
-        return [name, pkg.manifest.version, badge('Ready for testing', true), button('Set up connection', () => { selectedConnection = undefined; location.hash = `connections?package=${pkg.execution_revision}`; render(); }, 'secondary small')];
+        const controls = element('div', undefined, 'row');
+        const count = Object.values(pkg.scenario_counts ?? {}).reduce((sum, cases) => sum + cases, 0);
+        if (count) {
+            const reshipments = pkg.scenario_counts['orders.reship'];
+            const label = count === 1 ? '1 scenario' : `${count} scenarios`;
+            const message = `${label} passed offline${reshipments ? `, including ${reshipments} for reshipments` : ''}.`;
+            controls.append(button(`Run ${label}`, () => action('package.scenarios', { execution_revision: pkg.execution_revision }, message), 'small'));
+        }
+        controls.append(button('Set up connection', () => { selectedConnection = undefined; location.hash = `connections?package=${pkg.execution_revision}`; render(); }, 'secondary small'));
+        return [name, pkg.manifest.version, badge('Ready for testing', true), controls];
     }));
 }
 
