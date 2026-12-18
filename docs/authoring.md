@@ -28,6 +28,7 @@ Run `./dev-kit new acme/my-pos my-pos`. Edit `workspace/my-pos`. Use `src/` for 
 | `credential_schema` | Host-owned secret inputs |
 | `resource_schemas` | Typed mapping/action resources |
 | `ui` | Static-v1 entrypoint and supported surfaces |
+| `api_permissions` | Optional list of vendor API permissions shown at setup and during health checks |
 | `health` | Set to `true` with a `health.probe` operation or `false` when unavailable |
 | `order_fields` | Optional inputs requested for `orders.submit` from the host contract |
 | `bridge` | Optional `schemas/bridge.json` for a registered API connector |
@@ -71,6 +72,8 @@ The default `tools` template runs offline. Open its connection in the workbench 
 - Use `event` for `order.status.changed`, `order.fulfillment.changed` or a [reshipment event](orders-and-mapping.md#reshipments). The host contract lists supported names in `manifest.tool.events`.
 - Manual forms use an inline `input` schema with the same flat field types as the settings schema. Read `values`, `config` and `trigger` from the input. Keep required inputs on manual-only tools.
 - Declare the host calls in `services`. For example, to read approved shipping data, request `resources.read` with `{"resource":"mapping","key":"shipping_mapping","reference":"ground"}`. Create the corresponding mapping fixture in the workbench.
+- In a v2 manifest, declare up to 64 unique, case-sensitive permissions with `"api_permissions": [{"id":"orders.write","level":"required","purpose":"Submit orders."}]`. Use the vendor’s exact ID (up to 100 characters), a plain-text purpose (up to 140 characters) and a level of `required`, `recommended` or `optional`. This is guidance for the pharmacy and grants no access.
+- Return a map in `health.probe` result data, for example `"data":{"api_permissions":{"orders.write":false}}`. Report true for granted and false for denied. Omit permissions you cannot check so the pharmacy sees “Not verified”. Only explicit denials of required permissions fail an otherwise successful check. Undeclared IDs and non-booleans are ignored. Keep credentials and raw responses out of results.
 - Declare `health.probe` with `"health": true`, or omit the probe and declare `"health": false`. Keep `configuration.validate`. The host retains independent connection verification for remote accounts.
 - Return `success` with a stable, non-sensitive reason code. Run history contains metadata only. Check the vendor before repeating an operation with an unknown outcome.
 

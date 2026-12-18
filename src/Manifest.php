@@ -25,7 +25,7 @@ final class Manifest
         $required = $keys;
         if ($version === 2) {
             $required = [...$required, 'configuration_schema', 'credential_schema'];
-            $keys = [...$keys, 'configuration_schema', 'credential_schema', 'resource_schemas', 'ui', 'health', 'order_fields', 'bridge'];
+            $keys = [...$keys, 'configuration_schema', 'credential_schema', 'resource_schemas', 'ui', 'health', 'order_fields', 'api_permissions', 'bridge'];
         }
         if (! is_array($manifest) || array_diff($required, array_keys($manifest)) !== [] || array_diff(array_keys($manifest), $keys) !== []) {
             throw new InvalidArgumentException('manifest_fields');
@@ -197,6 +197,22 @@ final class Manifest
         foreach ([$object->runtime->extensions ?? null, $object->operations ?? null, $object->capabilities->required ?? null, $object->capabilities->optional ?? null] as $list) {
             if (! is_array($list)) {
                 throw new InvalidArgumentException('manifest_array_required');
+            }
+        }
+        if (array_key_exists('api_permissions', $manifest)) {
+            $rules = $contract['manifest']['api_permissions'];
+            if (! is_array($object->api_permissions) || count($object->api_permissions) > $rules['max_items']) {
+                throw new InvalidArgumentException('manifest_api_permissions');
+            }
+            $seen = [];
+            foreach ($manifest['api_permissions'] as $permission) {
+                if (! is_array($permission) || count($permission) !== 3
+                    || ! is_string($permission['id'] ?? null) || ! preg_match('~\A'.$rules['id_pattern'].'\z~D', $permission['id']) || isset($seen[$permission['id']])
+                    || ! in_array($permission['level'] ?? null, $rules['levels'], true)
+                    || ! is_string($permission['purpose'] ?? null) || trim($permission['purpose']) === '' || ! preg_match('~\A'.$rules['purpose_pattern'].'\z~uD', $permission['purpose'])) {
+                    throw new InvalidArgumentException('manifest_api_permissions');
+                }
+                $seen[$permission['id']] = true;
             }
         }
         foreach (['publisher', 'integration_key', 'vendor_family'] as $field) {

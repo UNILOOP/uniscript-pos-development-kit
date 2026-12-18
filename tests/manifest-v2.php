@@ -117,6 +117,13 @@ foreach ([['queue' => 1], ['label' => '<script>'], ['event' => 'unknown'], ['aut
     writeManifest($bad);
     denied(fn () => Manifest::read($root));
 }
+$permission = ['id' => 'stock:read', 'level' => 'required', 'purpose' => 'Check stock levels.'];
+writeManifest($manifest + ['api_permissions' => [$permission]]);
+check(Manifest::read($root)['api_permissions'] === [$permission], 'vendor permissions accepted');
+foreach ([null, (object) [], [$permission, $permission], [['id' => 'bad id'] + $permission], [['level' => 'other'] + $permission], [['purpose' => '<b>'] + $permission], [['extra' => 1] + $permission], array_fill(0, 65, $permission)] as $invalid) {
+    writeManifest($manifest + ['api_permissions' => $invalid]);
+    denied(fn () => Manifest::read($root));
+}
 $withBridge = $manifest + ['bridge' => 'schemas/bridge.json', 'health' => true, 'order_fields' => ['omit_catalog_name', 'patient_reference']];
 $bridge = [
     'profile' => 'acme.api',

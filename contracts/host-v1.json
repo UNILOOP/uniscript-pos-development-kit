@@ -406,6 +406,17 @@
             "effective_date",
             "omit_catalog_name"
         ],
+        "api_permissions": {
+            "levels": [
+                "required",
+                "recommended",
+                "optional"
+            ],
+            "max_items": 64,
+            "id_pattern": "[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,99}",
+            "purpose_pattern": "[^<>\\x00-\\x1f\\x7f]{1,140}",
+            "result": "health.probe.data.api_permissions"
+        },
         "bridge": {
             "path": "schemas/bridge.json",
             "maximum_bytes": 65536,
