@@ -5,12 +5,73 @@ declare(strict_types=1);
 namespace UniScript\Integration;
 
 use InvalidArgumentException;
+use stdClass;
 
 final class Manifest
 {
+    public const array V3_CANONICAL_EVENTS = [
+        'package.describe',
+        'connection.validate',
+        'connection.test',
+        'connection.health_check',
+        'order.validate',
+        'order.submit',
+        'order.reship',
+        'order.refill',
+        'order.transfer',
+        'order.cancel',
+        'order.amend_status',
+        'order.amend_shipping',
+        'order.document_attach',
+        'order.hold_changed',
+        'order.reconcile',
+        'webhook.authenticate',
+        'webhook.received',
+        'catalog.sync',
+        'catalog.search',
+        'catalog.preview',
+        'entity.search',
+        'entity.list',
+        'entity.create',
+        'entity.sync',
+        'reference.sync',
+        'pricing.quote',
+        'schedule.tick',
+        'domain.event',
+        'ui.render',
+        'action.invoke',
+    ];
+
+    public const array V3_WEBHOOK_AUTH_MODES = ['basic', 'bearer', 'header_secret', 'query_secret', 'hmac', 'package_verifier'];
+
+    public const array V3_WEBHOOK_ENCRYPTION_MODES = ['none', 'symmetric', 'asymmetric', 'host_keypair', 'jwe', 'custom'];
+
+    public const array V3_CRYPTO_ALGORITHMS = ['aes-256-gcm', 'aes-256-cbc', 'aes-128-gcm', 'aes-128-cbc', 'chacha20-poly1305', 'rsa-oaep-sha256', 'rsa-oaep-sha1', 'jwe', 'sodium-secretbox', 'sodium-sealed-box', 'pgp'];
+
+    public static function isV3(array $manifest): bool
+    {
+        return ($manifest['manifest_version'] ?? null) === 3;
+    }
+
+    public static function manifestFile(string $root): string
+    {
+        $hasV3 = file_exists($root.'/manifest.json') || is_link($root.'/manifest.json');
+        $hasLegacy = file_exists($root.'/integration.json') || is_link($root.'/integration.json');
+        if ($hasV3 && $hasLegacy) {
+            throw new InvalidArgumentException('ambiguous_manifest');
+        }
+
+        return $hasV3 ? 'manifest.json' : 'integration.json';
+    }
+
     public static function read(string $root): array
     {
-        $json = file_get_contents($root.'/integration.json');
+        $file = self::manifestFile($root);
+        if ($file === 'manifest.json') {
+            return self::readV3($root);
+        }
+
+        $json = @file_get_contents($root.'/integration.json');
         if ($json === false || strlen($json) > 65536) {
             throw new InvalidArgumentException('manifest_unreadable');
         }
@@ -63,13 +124,14 @@ final class Manifest
                 self::schemaFile($root, $manifest[$field], $credentials);
             }
             if (property_exists($object, 'resource_schemas')) {
-                if (! $object->resource_schemas instanceof \stdClass || count(get_object_vars($object->resource_schemas)) > 50) {
+                if (! $object->resource_schemas instanceof stdClass || count(get_object_vars($object->resource_schemas)) > 50) {
                     throw new InvalidArgumentException('resource_schemas_object');
                 }
                 foreach (get_object_vars($object->resource_schemas) as $name => $path) {
                     if (! preg_match('/\A[a-z][a-z0-9_]{0,63}\z/D', $name)) {
                         throw new InvalidArgumentException('resource_schema_name');
-                    }self::schemaFile($root, $path, false, true);
+                    }
+                    self::schemaFile($root, $path, false, true);
                     MappingSchemaPolicy::assertSafe(JsonDocument::decode(file_get_contents($root.'/'.$path)), array_keys(get_object_vars(JsonDocument::decode(file_get_contents($root.'/'.$manifest['credential_schema']))->properties)), $name);
                 }
             }
@@ -89,6 +151,426 @@ final class Manifest
         return $manifest;
     }
 
+    /** Resolve an inline schema object or relative .json file path to a stdClass definition. */
+    public static function resolveSchema(string $root, mixed $entry): ?stdClass
+    {
+        if ($entry === null) {
+            return null;
+        }
+        if ($entry instanceof stdClass) {
+            return $entry;
+        }
+        if (is_array($entry)) {
+            return JsonDocument::decode(json_encode($entry, JSON_THROW_ON_ERROR));
+        }
+        if (! is_string($entry) || ! str_ends_with($entry, '.json')) {
+            throw new InvalidArgumentException('configuration_schema_path');
+        }
+        self::path($entry);
+        $file = realpath($root.'/'.$entry);
+        $base = realpath($root);
+        if ($file === false || $base === false || ! str_starts_with($file, $base.DIRECTORY_SEPARATOR) || is_link($root.'/'.$entry) || ! is_file($file) || filesize($file) > 262144) {
+            throw new InvalidArgumentException('configuration_schema_file');
+        }
+        $decoded = JsonDocument::decode(file_get_contents($file));
+        if (! $decoded instanceof stdClass) {
+            throw new InvalidArgumentException('configuration_schema_unsupported');
+        }
+
+        return $decoded;
+    }
+
+    private static function readV3(string $root): array
+    {
+        $path = $root.'/manifest.json';
+        if (is_link($path) || ! is_file($path)) {
+            throw new InvalidArgumentException('manifest_unreadable');
+        }
+        $json = @file_get_contents($path);
+        if ($json === false || strlen($json) > 131072) {
+            throw new InvalidArgumentException('manifest_unreadable');
+        }
+        $manifest = JsonDocument::decode($json, true);
+        $object = JsonDocument::decode($json);
+        if (! is_array($manifest) || ! $object instanceof stdClass) {
+            throw new InvalidArgumentException('manifest_object_required');
+        }
+        $contract = HostContract::read();
+        $required = ['manifest_version', 'package_id', 'publisher', 'integration_key', 'display_name', 'vendor_family', 'version', 'sdk_version', 'protocol_version', 'runtime', 'support'];
+        $allowed = [...$required, 'capabilities', 'events', 'egress', 'webhooks', 'entities', 'catalog', 'actions', 'schedules', 'configuration_schema', 'credential_schema', 'sender_override_schema', 'resource_schemas', 'api_permissions', 'ui', 'limits'];
+        if (array_diff($required, array_keys($manifest)) !== [] || array_diff(array_keys($manifest), $allowed) !== []) {
+            throw new InvalidArgumentException('manifest_fields');
+        }
+        if ($manifest['manifest_version'] !== 3 || $manifest['protocol_version'] !== '2' || $manifest['sdk_version'] !== '^2.0') {
+            throw new InvalidArgumentException('manifest_identity');
+        }
+        foreach (['runtime', 'support'] as $group) {
+            if (! ($object->{$group} ?? null) instanceof stdClass) {
+                throw new InvalidArgumentException('manifest_group_object');
+            }
+        }
+        foreach (['publisher', 'integration_key', 'vendor_family'] as $field) {
+            if (! is_string($manifest[$field] ?? null) || strlen($manifest[$field]) > 64 || ! preg_match('~\A'.$contract['manifest']['identifier_pattern'].'\z~D', $manifest[$field])) {
+                throw new InvalidArgumentException('manifest_identifier');
+            }
+        }
+        if (! is_string($manifest['package_id'] ?? null) || strlen($manifest['package_id']) > 150 || ! preg_match('~\A'.$contract['manifest']['package_id_pattern'].'\z~D', $manifest['package_id']) || ! str_starts_with($manifest['package_id'], $manifest['publisher'].'/')) {
+            throw new InvalidArgumentException('manifest_identity');
+        }
+        if (! is_string($manifest['version'] ?? null) || strlen($manifest['version']) > 64 || ! preg_match('/\A(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-(?:0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*))*)?\z/D', $manifest['version'])) {
+            throw new InvalidArgumentException('manifest_version');
+        }
+        if (! is_string($manifest['display_name'] ?? null) || $manifest['display_name'] !== trim($manifest['display_name']) || ! ConfigurationSchema::isSafeText($manifest['display_name'], 120)) {
+            throw new InvalidArgumentException('manifest_display_name');
+        }
+        if (in_array($manifest['integration_key'], $contract['manifest']['reserved_integration_keys'], true) || array_any($contract['manifest']['reserved_integration_key_prefixes'], static fn (string $prefix): bool => str_starts_with($manifest['integration_key'], $prefix))) {
+            throw new InvalidArgumentException('manifest_reserved_integration_key');
+        }
+        foreach ($contract['manifest']['reserved_identities'] as $identity) {
+            if (($manifest['package_id'] === $identity['package_id'] || $manifest['integration_key'] === $identity['integration_key'])
+                && array_diff_assoc($identity, $manifest)) {
+                throw new InvalidArgumentException('manifest_reserved_identity');
+            }
+        }
+        if (($manifest['runtime']['php'] ?? null) !== '^8.4'
+            || ($manifest['runtime']['profile'] ?? null) !== 'standard'
+            || array_diff(array_keys($manifest['runtime']), ['entrypoint', 'php', 'extensions', 'profile']) !== []
+            || ! self::list($manifest['runtime']['extensions'] ?? [], 32)
+            || array_diff($manifest['runtime']['extensions'] ?? [], $contract['runtime']['extensions']) !== []) {
+            throw new InvalidArgumentException('manifest_runtime');
+        }
+        if (! is_string($manifest['runtime']['entrypoint'] ?? null) || ! str_ends_with($manifest['runtime']['entrypoint'], '.php')) {
+            throw new InvalidArgumentException('manifest_entrypoint');
+        }
+        self::path($manifest['runtime']['entrypoint']);
+        $entrypointReal = realpath($root.'/'.$manifest['runtime']['entrypoint']);
+        $baseReal = realpath($root);
+        if ($entrypointReal === false || $baseReal === false || ! str_starts_with($entrypointReal, $baseReal.DIRECTORY_SEPARATOR) || is_link($root.'/'.$manifest['runtime']['entrypoint']) || ! is_file($entrypointReal)) {
+            throw new InvalidArgumentException('missing_entrypoint');
+        }
+        if (array_diff(array_keys($manifest['support']), ['email', 'documentation']) !== []
+            || ! is_string($manifest['support']['email'] ?? null) || strlen($manifest['support']['email']) > 254 || filter_var($manifest['support']['email'], FILTER_VALIDATE_EMAIL) === false
+            || ! is_string($manifest['support']['documentation'] ?? null) || strlen($manifest['support']['documentation']) > 500 || filter_var($manifest['support']['documentation'], FILTER_VALIDATE_URL) === false || parse_url($manifest['support']['documentation'], PHP_URL_SCHEME) !== 'https') {
+            throw new InvalidArgumentException('manifest_support');
+        }
+        if (array_key_exists('events', $manifest)) {
+            if (! self::list($manifest['events'], 50) || array_diff($manifest['events'], self::V3_CANONICAL_EVENTS) !== []) {
+                throw new InvalidArgumentException('manifest_events');
+            }
+        }
+        if (array_key_exists('capabilities', $manifest)) {
+            self::validateV3Capabilities($object->capabilities, $manifest['capabilities']);
+        }
+        if (array_key_exists('egress', $manifest)) {
+            self::validateV3Egress($object->egress, $manifest['egress']);
+        }
+        if (array_key_exists('webhooks', $manifest)) {
+            self::validateV3Webhooks($object->webhooks, $manifest['webhooks']);
+        }
+        if (array_key_exists('entities', $manifest)) {
+            self::validateV3Entities($object->entities, $manifest['entities']);
+        }
+        if (array_key_exists('catalog', $manifest)) {
+            self::validateV3Catalog($object->catalog, $manifest['catalog']);
+        }
+        if (array_key_exists('actions', $manifest)) {
+            self::validateV3Actions($root, $object->actions, $manifest['actions']);
+        }
+        if (array_key_exists('schedules', $manifest)) {
+            self::validateV3Schedules($object->schedules, $manifest['schedules']);
+        }
+        if (array_key_exists('api_permissions', $manifest)) {
+            self::validateApiPermissions($object->api_permissions, $manifest['api_permissions'], $contract['manifest']['api_permissions']);
+        }
+        if (array_key_exists('limits', $manifest)) {
+            PayloadLimits::declare($manifest['package_id'], $manifest['limits']);
+        }
+        $credentialFields = [];
+        if (property_exists($object, 'configuration_schema')) {
+            $configSchema = self::resolveSchema($root, $object->configuration_schema);
+            ConfigurationSchema::assertDefinition($configSchema, false, true);
+        }
+        if (property_exists($object, 'credential_schema')) {
+            $credSchema = self::resolveSchema($root, $object->credential_schema);
+            ConfigurationSchema::assertDefinition($credSchema, true, true);
+            $credentialFields = array_keys(get_object_vars($credSchema->properties));
+        }
+        if (property_exists($object, 'sender_override_schema')) {
+            $overrideSchema = self::resolveSchema($root, $object->sender_override_schema);
+            ConfigurationSchema::assertDefinition($overrideSchema, false, true);
+            MappingSchemaPolicy::assertSafe($overrideSchema, $credentialFields, 'sender_override_mapping');
+        }
+        if (property_exists($object, 'resource_schemas')) {
+            if (! $object->resource_schemas instanceof stdClass || count(get_object_vars($object->resource_schemas)) > 50) {
+                throw new InvalidArgumentException('resource_schemas_object');
+            }
+            foreach (get_object_vars($object->resource_schemas) as $name => $entry) {
+                if (! preg_match('/\A[a-z][a-z0-9_]{0,63}\z/D', $name)) {
+                    throw new InvalidArgumentException('resource_schema_name');
+                }
+                $resourceDef = self::resolveSchema($root, $entry);
+                ResourceSchema::assertDefinition($resourceDef, true);
+                MappingSchemaPolicy::assertSafe($resourceDef, $credentialFields, $name);
+            }
+        }
+        StaticUi::inspect($root, $manifest);
+        if (is_file($root.'/composer.json')) {
+            JsonDocument::decode(file_get_contents($root.'/composer.json'), true);
+        }
+        if (is_file($root.'/composer.lock')) {
+            JsonDocument::decode(file_get_contents($root.'/composer.lock'), true);
+        }
+        // Normalize defaults so callers can safely read runtime.extensions and events.
+        $manifest['runtime']['extensions'] ??= [];
+
+        return $manifest;
+    }
+
+    private static function validateV3Capabilities(mixed $object, mixed $capabilities): void
+    {
+        if (! $object instanceof stdClass || ! is_array($capabilities)) {
+            throw new InvalidArgumentException('manifest_capabilities');
+        }
+        if (array_diff(array_keys($capabilities), ['required', 'optional', 'epcs']) !== []) {
+            throw new InvalidArgumentException('manifest_capabilities');
+        }
+        $required = $capabilities['required'] ?? [];
+        $optional = $capabilities['optional'] ?? [];
+        if (! self::list($required, 50) || ! self::list($optional, 50) || array_intersect($required, $optional) !== []) {
+            throw new InvalidArgumentException('manifest_capabilities');
+        }
+        foreach ([...$required, ...$optional] as $capability) {
+            if (! is_string($capability) || strlen($capability) > 100 || ! preg_match('/\A[a-z][a-z0-9_]*(?:[.:-][a-z0-9_]+)*\z/D', $capability)) {
+                throw new InvalidArgumentException('manifest_capability');
+            }
+        }
+        if (array_key_exists('epcs', $capabilities) && ! is_bool($capabilities['epcs'])) {
+            throw new InvalidArgumentException('manifest_capabilities');
+        }
+    }
+
+    private static function validateV3Egress(mixed $object, mixed $egress): void
+    {
+        if (! $object instanceof stdClass || ! is_array($egress)) {
+            throw new InvalidArgumentException('manifest_egress');
+        }
+        $allowedKeys = ['local', 'sandbox', 'dev', 'production', 'allow_connection_configured_origin'];
+        if (array_diff(array_keys($egress), $allowedKeys) !== []) {
+            throw new InvalidArgumentException('manifest_egress');
+        }
+        if (array_key_exists('allow_connection_configured_origin', $egress) && ! is_bool($egress['allow_connection_configured_origin'])) {
+            throw new InvalidArgumentException('manifest_egress');
+        }
+        foreach (['local', 'sandbox', 'dev', 'production'] as $env) {
+            if (! array_key_exists($env, $egress)) {
+                continue;
+            }
+            $entry = $egress[$env];
+            if (! is_array($entry)) {
+                throw new InvalidArgumentException('manifest_egress');
+            }
+            if (array_is_list($entry)) {
+                $hosts = $entry;
+            } else {
+                if (array_diff(array_keys($entry), ['hosts', 'allow_connection_configured_origin']) !== []) {
+                    throw new InvalidArgumentException('manifest_egress');
+                }
+                if (array_key_exists('allow_connection_configured_origin', $entry) && ! is_bool($entry['allow_connection_configured_origin'])) {
+                    throw new InvalidArgumentException('manifest_egress');
+                }
+                $hosts = $entry['hosts'] ?? [];
+            }
+            if (! self::list($hosts, 32)) {
+                throw new InvalidArgumentException('manifest_egress_hosts');
+            }
+            foreach ($hosts as $host) {
+                self::assertEgressHostPattern($host);
+            }
+        }
+    }
+
+    public static function assertEgressHostPattern(mixed $host): void
+    {
+        if (! is_string($host) || strlen($host) < 4 || strlen($host) > 253 || $host !== strtolower($host)) {
+            throw new InvalidArgumentException('manifest_egress_host_invalid');
+        }
+        if (str_contains($host, '://') || str_contains($host, '/') || str_contains($host, ':') || str_contains($host, ' ')) {
+            throw new InvalidArgumentException('manifest_egress_host_invalid');
+        }
+        $checkHost = str_starts_with($host, '*.') ? substr($host, 2) : $host;
+        if (filter_var($checkHost, FILTER_VALIDATE_IP) !== false) {
+            throw new InvalidArgumentException('manifest_egress_host_invalid');
+        }
+        if (in_array($checkHost, ['localhost', 'local', 'internal'], true)
+            || str_ends_with($checkHost, '.localhost')
+            || str_ends_with($checkHost, '.local')
+            || str_ends_with($checkHost, '.internal')
+            || str_ends_with($checkHost, '.home.arpa')) {
+            throw new InvalidArgumentException('manifest_egress_host_invalid');
+        }
+        // Require at least two labels (e.g. api.example.com or *.example.com) to prevent *.com wildcards.
+        if (preg_match('/\A(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}\z/D', $checkHost) !== 1) {
+            throw new InvalidArgumentException('manifest_egress_host_invalid');
+        }
+    }
+
+    private static function validateV3Webhooks(mixed $object, mixed $webhooks): void
+    {
+        if (! is_array($object) || ! is_array($webhooks) || ! array_is_list($webhooks) || count($webhooks) > 16) {
+            throw new InvalidArgumentException('manifest_webhooks');
+        }
+        $seen = [];
+        foreach ($webhooks as $index => $webhook) {
+            if (! ($object[$index] ?? null) instanceof stdClass || ! is_array($webhook)) {
+                throw new InvalidArgumentException('manifest_webhooks');
+            }
+            if (array_diff(array_keys($webhook), ['key', 'label', 'methods', 'auth', 'encryption', 'challenge', 'max_body_bytes']) !== []) {
+                throw new InvalidArgumentException('manifest_webhooks');
+            }
+            if (! is_string($webhook['key'] ?? null) || preg_match('/\A[a-z][a-z0-9._-]{0,59}\z/D', $webhook['key']) !== 1 || isset($seen[$webhook['key']])) {
+                throw new InvalidArgumentException('manifest_webhook_key');
+            }
+            $seen[$webhook['key']] = true;
+            if (array_key_exists('label', $webhook) && ! ConfigurationSchema::isSafeText($webhook['label'], 120)) {
+                throw new InvalidArgumentException('manifest_webhook_label');
+            }
+            if (array_key_exists('methods', $webhook)) {
+                if (! self::list($webhook['methods'], 4) || $webhook['methods'] === [] || array_diff($webhook['methods'], ['GET', 'POST', 'PUT', 'PATCH']) !== []) {
+                    throw new InvalidArgumentException('manifest_webhook_methods');
+                }
+            }
+            if (! isset($webhook['auth']) || ! is_array($webhook['auth']) || ! in_array($webhook['auth']['mode'] ?? null, self::V3_WEBHOOK_AUTH_MODES, true)) {
+                throw new InvalidArgumentException('manifest_webhook_auth');
+            }
+            if (array_key_exists('encryption', $webhook)) {
+                $enc = $webhook['encryption'];
+                if (! is_array($enc) || ! in_array($enc['mode'] ?? null, self::V3_WEBHOOK_ENCRYPTION_MODES, true)) {
+                    throw new InvalidArgumentException('manifest_webhook_encryption');
+                }
+                if (array_key_exists('algorithm', $enc) && (! is_string($enc['algorithm']) || ! in_array($enc['algorithm'], self::V3_CRYPTO_ALGORITHMS, true))) {
+                    throw new InvalidArgumentException('manifest_webhook_encryption');
+                }
+            }
+            if (array_key_exists('max_body_bytes', $webhook) && (! is_int($webhook['max_body_bytes']) || $webhook['max_body_bytes'] < 1024 || $webhook['max_body_bytes'] > 1048576)) {
+                throw new InvalidArgumentException('manifest_webhook_size');
+            }
+        }
+    }
+
+    private static function validateV3Entities(mixed $object, mixed $entities): void
+    {
+        if (! $object instanceof stdClass || ! is_array($entities) || array_diff(array_keys($entities), ['patient', 'prescriber']) !== []) {
+            throw new InvalidArgumentException('manifest_entities');
+        }
+        foreach ($entities as $kind => $capabilities) {
+            if (! is_array($capabilities) || array_diff(array_keys($capabilities), ['search', 'list', 'create', 'sync', 'manual_link', 'auto_suggest', 'verify']) !== []) {
+                throw new InvalidArgumentException('manifest_entities');
+            }
+            foreach ($capabilities as $flag) {
+                if (! is_bool($flag)) {
+                    throw new InvalidArgumentException('manifest_entities');
+                }
+            }
+        }
+    }
+
+    private static function validateV3Catalog(mixed $object, mixed $catalog): void
+    {
+        if (! $object instanceof stdClass || ! is_array($catalog) || array_diff(array_keys($catalog), ['sync', 'search', 'preview', 'discontinued_detection', 'bulk_import']) !== []) {
+            throw new InvalidArgumentException('manifest_catalog');
+        }
+        foreach ($catalog as $flag) {
+            if (! is_bool($flag)) {
+                throw new InvalidArgumentException('manifest_catalog');
+            }
+        }
+    }
+
+    private static function validateV3Actions(string $root, mixed $object, mixed $actions): void
+    {
+        if (! is_array($object) || ! is_array($actions) || ! array_is_list($actions) || count($actions) > 64) {
+            throw new InvalidArgumentException('manifest_actions');
+        }
+        $seen = [];
+        foreach ($actions as $index => $action) {
+            if (! ($object[$index] ?? null) instanceof stdClass || ! is_array($action)) {
+                throw new InvalidArgumentException('manifest_actions');
+            }
+            if (array_diff(array_keys($action), ['key', 'label', 'slot', 'mode', 'requires_permission', 'input_schema', 'confirm']) !== []) {
+                throw new InvalidArgumentException('manifest_actions');
+            }
+            if (! is_string($action['key'] ?? null) || strlen($action['key']) > 100 || preg_match('/\A[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]+)+\z/D', $action['key']) !== 1 || isset($seen[$action['key']])) {
+                throw new InvalidArgumentException('manifest_action_key');
+            }
+            $seen[$action['key']] = true;
+            if (! ConfigurationSchema::isSafeText($action['label'] ?? null, 80)) {
+                throw new InvalidArgumentException('manifest_action_label');
+            }
+            if (array_key_exists('slot', $action) && (! is_string($action['slot']) || ! in_array($action['slot'], StaticUi::TIER1_CANONICAL_SLOTS, true))) {
+                throw new InvalidArgumentException('manifest_action_slot');
+            }
+            if (array_key_exists('mode', $action) && ! in_array($action['mode'], ['sync', 'async'], true)) {
+                throw new InvalidArgumentException('manifest_action_mode');
+            }
+            if (array_key_exists('requires_permission', $action) && (! is_string($action['requires_permission']) || preg_match('/\A[a-z][a-z0-9_.]+\z/D', $action['requires_permission']) !== 1)) {
+                throw new InvalidArgumentException('manifest_action_permission');
+            }
+            if (array_key_exists('confirm', $action) && ! is_bool($action['confirm']) && ! ConfigurationSchema::isSafeText($action['confirm'], 200)) {
+                throw new InvalidArgumentException('manifest_action_confirm');
+            }
+            if (property_exists($object[$index], 'input_schema')) {
+                $inputSchema = self::resolveSchema($root, $object[$index]->input_schema);
+                ConfigurationSchema::assertDefinition($inputSchema, false, true);
+            }
+        }
+    }
+
+    private static function validateV3Schedules(mixed $object, mixed $schedules): void
+    {
+        if (! is_array($object) || ! is_array($schedules) || ! array_is_list($schedules) || count($schedules) > 16) {
+            throw new InvalidArgumentException('manifest_schedules');
+        }
+        $seen = [];
+        foreach ($schedules as $index => $schedule) {
+            if (! ($object[$index] ?? null) instanceof stdClass || ! is_array($schedule)) {
+                throw new InvalidArgumentException('manifest_schedules');
+            }
+            if (array_diff(array_keys($schedule), ['key', 'cron', 'label', 'description']) !== []) {
+                throw new InvalidArgumentException('manifest_schedules');
+            }
+            if (! is_string($schedule['key'] ?? null) || preg_match('/\A[a-z][a-z0-9._-]{0,59}\z/D', $schedule['key']) !== 1 || isset($seen[$schedule['key']])) {
+                throw new InvalidArgumentException('manifest_schedule_key');
+            }
+            $seen[$schedule['key']] = true;
+            if (! is_string($schedule['cron'] ?? null) || strlen($schedule['cron']) > 80 || preg_match('/\A\S+(?:\s+\S+){4}\z/D', $schedule['cron']) !== 1) {
+                throw new InvalidArgumentException('manifest_schedule_cron');
+            }
+            if (array_key_exists('label', $schedule) && ! ConfigurationSchema::isSafeText($schedule['label'], 80)) {
+                throw new InvalidArgumentException('manifest_schedule_label');
+            }
+            if (array_key_exists('description', $schedule) && ! ConfigurationSchema::isSafeText($schedule['description'], 300, true)) {
+                throw new InvalidArgumentException('manifest_schedule_description');
+            }
+        }
+    }
+
+    private static function validateApiPermissions(mixed $objectPermissions, mixed $permissions, array $rules): void
+    {
+        if (! is_array($objectPermissions) || ! is_array($permissions) || count($objectPermissions) > $rules['max_items']) {
+            throw new InvalidArgumentException('manifest_api_permissions');
+        }
+        $seen = [];
+        foreach ($permissions as $permission) {
+            if (! is_array($permission) || count($permission) !== 3
+                || ! is_string($permission['id'] ?? null) || ! preg_match('~\A'.$rules['id_pattern'].'\z~D', $permission['id']) || isset($seen[$permission['id']])
+                || ! in_array($permission['level'] ?? null, $rules['levels'], true)
+                || ! is_string($permission['purpose'] ?? null) || trim($permission['purpose']) === '' || ! preg_match('~\A'.$rules['purpose_pattern'].'\z~uD', $permission['purpose'])) {
+                throw new InvalidArgumentException('manifest_api_permissions');
+            }
+            $seen[$permission['id']] = true;
+        }
+    }
+
     private static function bridge(string $root, array $manifest, array $profiles, array $contract): void
     {
         $path = realpath($root).'/'.$contract['path'];
@@ -96,17 +578,17 @@ final class Manifest
             throw new InvalidArgumentException('manifest_bridge_file');
         }
         $bridge = JsonDocument::decode(file_get_contents($path));
-        if (! $bridge instanceof \stdClass || array_diff(array_keys((array) $bridge), $contract['required'])
+        if (! $bridge instanceof stdClass || array_diff(array_keys((array) $bridge), $contract['required'])
             || ! in_array($bridge->profile ?? null, $profiles, true) || ! in_array($bridge->operation ?? null, array_column($manifest['operations'], 'key'), true)
-            || ! self::bridgeKey($bridge->default ?? null) || ! self::bridgeText($bridge->notice ?? null, 500) || ! ($bridge->controls ?? null) instanceof \stdClass) {
+            || ! self::bridgeKey($bridge->default ?? null) || ! self::bridgeText($bridge->notice ?? null, 500) || ! ($bridge->controls ?? null) instanceof stdClass) {
             throw new InvalidArgumentException('manifest_bridge_definition');
         }
         foreach ($bridge->controls as $operation => $controls) {
-            if (! self::bridgeKey($operation) || ! $controls instanceof \stdClass) {
+            if (! self::bridgeKey($operation) || ! $controls instanceof stdClass) {
                 throw new InvalidArgumentException('manifest_bridge_controls');
             }
             foreach ($controls as $field => $control) {
-                if (! self::bridgeKey($field, true) || ! $control instanceof \stdClass
+                if (! self::bridgeKey($field, true) || ! $control instanceof stdClass
                     || array_diff(array_keys((array) $control), ['label', 'type', 'source', 'multiple', 'optional', 'exclude', 'options'])
                     || in_array(null, (array) $control, true) || ! self::bridgeText($control->label ?? null)
                     || ! in_array($control->type ?? 'text', ['text', 'tel', 'email', 'pdf'], true)
@@ -179,18 +661,18 @@ final class Manifest
         }
     }
 
-    public static function inputSchema(array $input): \stdClass
+    public static function inputSchema(array $input): stdClass
     {
         return (object) [...$input, 'properties' => (object) array_map(static fn (array $field): object => (object) $field, $input['properties'] ?? [])];
     }
 
     private static function metadata(mixed $manifest, mixed $object, array $contract): void
     {
-        if (! is_array($manifest) || ! $object instanceof \stdClass) {
+        if (! is_array($manifest) || ! $object instanceof stdClass) {
             throw new InvalidArgumentException('manifest_object_required');
         }
         foreach (['runtime', 'capabilities', 'support'] as $group) {
-            if (! ($object->{$group} ?? null) instanceof \stdClass) {
+            if (! ($object->{$group} ?? null) instanceof stdClass) {
                 throw new InvalidArgumentException('manifest_group_object');
             }
         }
@@ -200,20 +682,7 @@ final class Manifest
             }
         }
         if (array_key_exists('api_permissions', $manifest)) {
-            $rules = $contract['manifest']['api_permissions'];
-            if (! is_array($object->api_permissions) || count($object->api_permissions) > $rules['max_items']) {
-                throw new InvalidArgumentException('manifest_api_permissions');
-            }
-            $seen = [];
-            foreach ($manifest['api_permissions'] as $permission) {
-                if (! is_array($permission) || count($permission) !== 3
-                    || ! is_string($permission['id'] ?? null) || ! preg_match('~\A'.$rules['id_pattern'].'\z~D', $permission['id']) || isset($seen[$permission['id']])
-                    || ! in_array($permission['level'] ?? null, $rules['levels'], true)
-                    || ! is_string($permission['purpose'] ?? null) || trim($permission['purpose']) === '' || ! preg_match('~\A'.$rules['purpose_pattern'].'\z~uD', $permission['purpose'])) {
-                    throw new InvalidArgumentException('manifest_api_permissions');
-                }
-                $seen[$permission['id']] = true;
-            }
+            self::validateApiPermissions($object->api_permissions, $manifest['api_permissions'], $contract['manifest']['api_permissions']);
         }
         foreach (['publisher', 'integration_key', 'vendor_family'] as $field) {
             if (! is_string($manifest[$field] ?? null) || strlen($manifest[$field]) > 64 || ! preg_match('~\A'.$contract['manifest']['identifier_pattern'].'\z~D', $manifest[$field])) {
@@ -256,7 +725,7 @@ final class Manifest
             }
         }
         foreach ($manifest['operations'] as $index => $operation) {
-            if (! ($object->operations[$index] ?? null) instanceof \stdClass || array_diff(['key', 'handler', 'input_schema', 'output_schema', 'required_capabilities'], array_keys($operation)) !== [] || array_diff(array_keys($operation), ['key', 'handler', 'input_schema', 'output_schema', 'required_capabilities', ...($manifest['manifest_version'] === 2 ? ['tool'] : [])]) !== [] || ! is_string($operation['key']) || strlen($operation['key']) > 100 || ! is_string($operation['handler']) || strlen($operation['handler']) > 240 || ! preg_match('/\A[A-Za-z_][A-Za-z0-9_]*(?:\\\\[A-Za-z_][A-Za-z0-9_]*)*::[A-Za-z_][A-Za-z0-9_]*\z/D', $operation['handler']) || ! self::list($operation['required_capabilities'], 50) || array_diff($operation['required_capabilities'], $manifest['capabilities']['required']) !== []) {
+            if (! ($object->operations[$index] ?? null) instanceof stdClass || array_diff(['key', 'handler', 'input_schema', 'output_schema', 'required_capabilities'], array_keys($operation)) !== [] || array_diff(array_keys($operation), ['key', 'handler', 'input_schema', 'output_schema', 'required_capabilities', ...($manifest['manifest_version'] === 2 ? ['tool'] : [])]) !== [] || ! is_string($operation['key']) || strlen($operation['key']) > 100 || ! is_string($operation['handler']) || strlen($operation['handler']) > 240 || ! preg_match('/\A[A-Za-z_][A-Za-z0-9_]*(?:\\\\[A-Za-z_][A-Za-z0-9_]*)*::[A-Za-z_][A-Za-z0-9_]*\z/D', $operation['handler']) || ! self::list($operation['required_capabilities'], 50) || array_diff($operation['required_capabilities'], $manifest['capabilities']['required']) !== []) {
                 throw new InvalidArgumentException('manifest_operation');
             }
             foreach (['input_schema', 'output_schema'] as $field) {

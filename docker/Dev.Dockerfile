@@ -14,4 +14,5 @@ COPY contracts /opt/kit/contracts
 COPY fixtures /opt/kit/fixtures
 COPY docs /opt/kit/docs
 RUN printf 'memory_limit=256M\nupload_max_filesize=20M\npost_max_size=22M\ndisplay_errors=0\nlog_errors=1\n' > /usr/local/etc/php/conf.d/kit-local.ini
+ENV PHP_CLI_SERVER_WORKERS=4
 CMD ["php", "bin/dev-service.php", "operator"]

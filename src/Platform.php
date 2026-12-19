@@ -5,18 +5,20 @@ declare(strict_types=1);
 namespace UniScript\Integration;
 
 use RuntimeException;
+use stdClass;
 
 /** Trusted platform tools. These files are never mounted into package containers. */
 final class Platform
 {
     public function __construct(public readonly string $state)
     {
-        if (! is_dir($state)) {
-            mkdir($state, 0700, true);
+        if (! is_dir($state) && ! @mkdir($state, 0700, true) && ! is_dir($state)) {
+            throw new RuntimeException('state_directory_failed');
         }
         foreach (['builds', 'certifications', 'deployments', 'sources', 'work'] as $dir) {
-            if (! is_dir($state.'/'.$dir)) {
-                mkdir($state.'/'.$dir, 0700);
+            $path = $state.'/'.$dir;
+            if (! is_dir($path) && ! @mkdir($path, 0700) && ! is_dir($path)) {
+                throw new RuntimeException('state_directory_failed');
             }
         }
     }
@@ -87,7 +89,8 @@ final class Platform
             if ($archive !== null) {
                 if (! copy($archive, $this->state.'/sources/'.$id.'.zip')) {
                     throw new RuntimeException('source_storage_failed');
-                }chmod($this->state.'/sources/'.$id.'.zip', 0600);
+                }
+                chmod($this->state.'/sources/'.$id.'.zip', 0600);
             }
             $record = ['id' => $id, 'status' => 'queued', 'execution_uuid' => $input['execution_uuid'], 'source_sha256' => $input['source_sha256'] ?? null, 'digests' => $input['digests'] ?? null, '_input' => $input, '_fingerprint' => $fingerprint];
             if ($kind === 'deployments') {
@@ -128,7 +131,9 @@ final class Platform
                     $this->save($kind, $record);
                     try {
                         $record = match ($kind) {
-                            'builds' => $this->build($record),'certifications' => $this->certify($record),'deployments' => $this->deploy($record)
+                            'builds' => $this->build($record),
+                            'certifications' => $this->certify($record),
+                            'deployments' => $this->deploy($record),
                         };
                     } catch (\Throwable $exception) {
                         $record['status'] = 'failed';
@@ -166,6 +171,9 @@ final class Platform
         foreach ($runtimeFiles as $file) {
             copy($root.'/src/'.$file, $job.'/src/'.$file);
         }
+        if (is_dir($root.'/src/Sdk')) {
+            self::copyPhpTree($root.'/src/Sdk', $job.'/src/Sdk');
+        }
         foreach (new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($root.'/contracts', \FilesystemIterator::SKIP_DOTS)) as $contract) {
             if ($contract->isLink() || ! $contract->isFile() || $contract->getExtension() !== 'json' || $contract->getSize() > 1048576) {
                 throw new RuntimeException('public_contract_source_invalid');
@@ -193,8 +201,9 @@ final class Platform
             throw new RuntimeException('invalid_image_identity');
         }
         StandardRuntimeImage::assertAncestry($base['layers'], StandardRuntimeImage::inspect($image));
+        $lockfilePath = $job.'/package/composer.lock';
         $record['digests'] = [
-            'lockfile_sha256' => hash_file('sha256', $job.'/package/composer.lock'),
+            'lockfile_sha256' => is_file($lockfilePath) ? hash_file('sha256', $lockfilePath) : hash('sha256', ''),
             'dependencies_sha256' => hash('sha256', '[]'),
             'sdk_sha256' => self::treeHash($job.'/src'),
             'supervisor_sha256' => self::treeHash($job.'/bin'),
@@ -229,12 +238,18 @@ final class Platform
         }
         StandardRuntimeImage::assertAncestry(StandardRuntimeImage::inspect('sha256:'.$record['digests']['base_image_sha256'])['RootFS']['Layers'], $actual);
         // Recompute platform ingredients, not a package-provided passing assertion.
-        if (hash_file('sha256', $inspection.'/composer.lock') !== $record['digests']['lockfile_sha256'] || self::treeHash($build['_work'].'/src') !== $record['digests']['sdk_sha256'] || self::treeHash($build['_work'].'/bin') !== $record['digests']['supervisor_sha256']) {
+        $lockHash = is_file($inspection.'/composer.lock') ? hash_file('sha256', $inspection.'/composer.lock') : hash('sha256', '');
+        if ($lockHash !== $record['digests']['lockfile_sha256'] || self::treeHash($build['_work'].'/src') !== $record['digests']['sdk_sha256'] || self::treeHash($build['_work'].'/bin') !== $record['digests']['supervisor_sha256']) {
             throw new RuntimeException('artifact_ingredient_mismatch');
+        }
+        if (Manifest::isV3($manifest)) {
+            return $this->certifyV3($record, $manifest, $inspection, $image);
         }
         $reviewed = $record['_input']['reviewed_profile'] ?? null;
         if ($reviewed !== null) {
-            if (!is_array($reviewed)) { throw new RuntimeException('reviewed_conformance_scope_invalid'); }
+            if (! is_array($reviewed)) {
+                throw new RuntimeException('reviewed_conformance_scope_invalid');
+            }
             $reviewed = ReviewedConformance::validate($reviewed, $manifest['package_id'], $manifest['version'], $record['source_sha256'], array_column($manifest['operations'], 'key'));
             $record['_reviewed_profile'] = $reviewed;
             $record['reviewed_profile_sha256'] = ReviewedConformance::fingerprint($reviewed);
@@ -259,7 +274,8 @@ final class Platform
                         $path = $manifest['resource_schemas'][$resource] ?? throw new RuntimeException('resource_not_declared');
                         $definition = JsonDocument::decode(file_get_contents($inspection.'/'.$path));
                         ResourceSchema::validateValues($definition, $request['arguments']['value'] ?? []);
-                    }$response = ConformanceProfile::serviceResponse($manifest['package_id'], $scenario, $request, $host);
+                    }
+                    $response = ConformanceProfile::serviceResponse($manifest['package_id'], $scenario, $request, $host);
                     $observed[] = $request['service'].'.'.$request['action'];
                     $scenarioCalls[] = $request['service'].'.'.$request['action'];
                     $scenarioRequests[] = $request;
@@ -284,6 +300,187 @@ final class Platform
         return $record;
     }
 
+    /** Automatic isolated boot/contract smoke certification for Manifest v3 packages (no scenarios.json required). */
+    private function certifyV3(array $record, array $manifest, string $inspection, string $image): array
+    {
+        $summary = self::smokeCertifyV3($manifest, $inspection, function (string $event, array $input) use ($record, $manifest, $image): Result {
+            $envelope = $this->syntheticV2Envelope($record, $manifest, $event, $input);
+            $command = array_merge(['docker', 'run', '--rm', '-i'], RuntimeProcess::flags(), ['--env', 'PACKAGE_ROOT=/package', '--env', 'EXECUTION_REVISION='.$record['execution_uuid'], '--env', 'SERVICE_TRANSPORT=stdio', '--entrypoint', 'timeout', $image, '-s', 'KILL', '30', 'php', '-d', 'display_errors=0', '-d', 'log_errors=0', '/opt/kit/bin/invoke.php']);
+
+            return RuntimeProcess::invoke($command, $envelope, static fn (array $request): array => throw new RuntimeException('smoke_services_denied'));
+        });
+        $record['certification_summary'] = $summary;
+        $record['status'] = 'passed';
+        $record['_package_id'] = $manifest['package_id'];
+        $record['_manifest_version'] = 3;
+        $record['_protocol_version'] = '2';
+        $record['_package_version'] = $manifest['version'];
+        $record['_conformance_package_root'] = $inspection;
+        $record['_conformance_profile_sha256'] = self::v3SmokeFingerprint($manifest['package_id'], $manifest['version']);
+
+        return $record;
+    }
+
+    /**
+     * Reusable boot/contract smoke suite for Manifest v3 packages.
+     *
+     * @param  callable(string, array<string, mixed>): Result  $invoker
+     * @return array{protocol_version: string, manifest_version: int, smoke_certified: bool, operations: list<string>, host_services: list<string>, checks: list<string>}
+     */
+    public static function smokeCertifyV3(array $manifest, string $packageRoot, callable $invoker): array
+    {
+        $checks = [];
+        // 1. package.describe boot check
+        $describe = $invoker('package.describe', []);
+        if (! $describe instanceof Result || $describe->protocolVersion !== '2' || $describe->kind !== 'success' || ($describe->data['package_id'] ?? null) !== $manifest['package_id']) {
+            throw new RuntimeException('smoke_describe_failed');
+        }
+        $checks[] = 'package.describe';
+
+        // 2. connection.validate positive check
+        $validConfig = self::syntheticValidConfig($manifest, $packageRoot);
+        $validResult = $invoker('connection.validate', ['config' => $validConfig]);
+        if (! $validResult instanceof Result || $validResult->protocolVersion !== '2' || $validResult->kind !== 'success') {
+            throw new RuntimeException('smoke_connection_validate_positive_failed');
+        }
+        $checks[] = 'connection.validate:positive';
+
+        // 3. connection.validate negative check
+        $invalidConfig = self::syntheticInvalidConfig($manifest, $packageRoot);
+        $invalidResult = $invoker('connection.validate', ['config' => $invalidConfig]);
+        if (! $invalidResult instanceof Result || $invalidResult->protocolVersion !== '2' || $invalidResult->kind !== 'validation_rejection') {
+            throw new RuntimeException('smoke_connection_validate_negative_failed');
+        }
+        $checks[] = 'connection.validate:negative';
+
+        // 4. Unsupported event fails closed
+        $unsupported = $invoker('smoke.unsupported_event', []);
+        if (! $unsupported instanceof Result || $unsupported->protocolVersion !== '2' || $unsupported->kind !== 'unsupported_operation') {
+            throw new RuntimeException('smoke_unsupported_event_failed');
+        }
+        $checks[] = 'event.unsupported';
+
+        // 5. Malformed input resilience on declared sensitive events
+        $declared = Runtime::declaredV3Events($manifest);
+        if (in_array('order.validate', $declared, true)) {
+            $orderVal = $invoker('order.validate', ['order' => []]);
+            if (! $orderVal instanceof Result || $orderVal->protocolVersion !== '2' || ! in_array($orderVal->kind, ['validation_rejection', 'permanent_failure'], true)) {
+                throw new RuntimeException('smoke_order_validate_malformed_failed');
+            }
+            $checks[] = 'order.validate:malformed';
+        }
+        if (in_array('order.submit', $declared, true)) {
+            $orderSub = $invoker('order.submit', ['order' => []]);
+            if (! $orderSub instanceof Result || $orderSub->protocolVersion !== '2' || in_array($orderSub->kind, ['success', 'remote_acceptance', 'unknown_remote_outcome'], true)) {
+                throw new RuntimeException('smoke_order_submit_malformed_failed');
+            }
+            $checks[] = 'order.submit:malformed';
+        }
+        if (in_array('webhook.received', $declared, true)) {
+            $webhookRes = $invoker('webhook.received', ['authenticated_receipt' => false, 'method' => 'POST', 'headers' => [], 'query' => [], 'raw_body' => '']);
+            if (! $webhookRes instanceof Result || $webhookRes->protocolVersion !== '2' || ! in_array($webhookRes->kind, ['validation_rejection', 'permanent_failure'], true)) {
+                throw new RuntimeException('smoke_webhook_unauthenticated_failed');
+            }
+            foreach ($webhookRes->outcomes as $outcome) {
+                if (str_starts_with($outcome['type'] ?? '', 'order.')) {
+                    throw new RuntimeException('smoke_webhook_unauthenticated_emitted_order_outcome');
+                }
+            }
+            $checks[] = 'webhook.received:unauthenticated';
+        }
+
+        return [
+            'protocol_version' => '2',
+            'manifest_version' => 3,
+            'smoke_certified' => true,
+            'operations' => $declared,
+            'host_services' => [],
+            'checks' => $checks,
+        ];
+    }
+
+    /** @return array<string, mixed> */
+    public static function syntheticValidConfig(array $manifest, string $packageRoot): array
+    {
+        if (! array_key_exists('configuration_schema', $manifest)) {
+            return [];
+        }
+        $schema = Manifest::resolveSchema($packageRoot, $manifest['configuration_schema']);
+        if (! $schema instanceof stdClass) {
+            return [];
+        }
+        $config = [];
+        foreach (get_object_vars($schema->properties ?? new stdClass) as $name => $field) {
+            if (! in_array($name, $schema->required ?? [], true)) {
+                continue;
+            }
+            $config[$name] = self::syntheticScalar($field);
+        }
+
+        return $config;
+    }
+
+    /** @return array<string, mixed> */
+    public static function syntheticInvalidConfig(array $manifest, string $packageRoot): array
+    {
+        if (! array_key_exists('configuration_schema', $manifest)) {
+            return ['__invalid_smoke_field' => false];
+        }
+        $schema = Manifest::resolveSchema($packageRoot, $manifest['configuration_schema']);
+        if (! $schema instanceof stdClass) {
+            return ['__invalid_smoke_field' => false];
+        }
+        $properties = get_object_vars($schema->properties ?? new stdClass);
+        if ($properties === []) {
+            return ['__invalid_smoke_field' => false];
+        }
+        $first = array_key_first($properties);
+        $field = $properties[$first];
+        $wrongValue = ($field->type ?? 'string') === 'boolean' ? 'not-a-boolean' : false;
+
+        return [$first => $wrongValue, '__invalid_smoke_field' => false];
+    }
+
+    private static function syntheticScalar(stdClass $field): mixed
+    {
+        if (property_exists($field, 'enum') && is_array($field->enum) && $field->enum !== []) {
+            return $field->enum[0];
+        }
+
+        return match ($field->type ?? 'string') {
+            'boolean' => true,
+            'integer' => max((int) ($field->minimum ?? 1), 1),
+            'number' => (float) max((float) ($field->minimum ?? 1.0), 1.0),
+            default => self::syntheticString($field),
+        };
+    }
+
+    private static function syntheticString(stdClass $field): string
+    {
+        $widget = $field->x_ui->widget ?? null;
+        if ($widget === 'url') {
+            $value = 'https://sandbox.example.test';
+        } elseif ($widget === 'email') {
+            $value = 'smoke@example.test';
+        } elseif ($widget === 'timezone') {
+            $value = 'America/New_York';
+        } elseif ($widget === 'date') {
+            $value = '2026-01-01';
+        } else {
+            $value = 'smoke-value';
+        }
+        $min = $field->minLength ?? 0;
+        $max = $field->maxLength ?? 4096;
+        if (strlen($value) < $min) {
+            $value = str_pad($value, $min, 'x');
+        }
+        if (strlen($value) > $max) {
+            $value = substr($value, 0, max(1, $max));
+        }
+
+        return $value;
+    }
+
     private function deploy(array $record): array
     {
         $input = $record['_input'];
@@ -301,18 +498,25 @@ final class Platform
         foreach ($pipes as $pipe) {
             stream_get_contents($pipe);
             fclose($pipe);
-        }proc_close($old);
+        }
+        proc_close($old);
         Process::run(array_merge(['docker', 'run', '-d', '--name', $name], RuntimeProcess::flags(), ['--env', 'EXECUTION_REVISION='.$record['execution_uuid'], $image]), 30);
         $running = Process::run(['docker', 'inspect', '--format', '{{.State.Running}}', $name], 30);
         if ($running !== 'true') {
             throw new RuntimeException('runtime_not_ready');
         }
-        $readinessOperation = ConformanceProfile::readinessOperation($cert['_package_id'], $cert['_package_version'] ?? '', $cert['_conformance_package_root'] ?? null, $cert['_reviewed_profile'] ?? null);
-        $health = $this->syntheticEnvelope($record, ['package_id' => $cert['_package_id']], $readinessOperation);
-        $health['environment'] = $record['environment'];
-        $health['input'] = ConformanceProfile::scenarios($readinessOperation, $cert['_package_id'], $cert['_manifest_version'] ?? 1, $cert['_package_version'] ?? '', $cert['_conformance_package_root'] ?? null, $cert['_reviewed_profile'] ?? null)[0]['input'];
-        $health['service_grant'] = 'readiness-no-services';
-        $health['request_budget'] = 0;
+        $isV3 = ($cert['_manifest_version'] ?? 1) === 3;
+        if ($isV3) {
+            $health = $this->syntheticV2Envelope($record, ['package_id' => $cert['_package_id']], 'package.describe', []);
+            $health['environment'] = $record['environment'];
+        } else {
+            $readinessOperation = ConformanceProfile::readinessOperation($cert['_package_id'], $cert['_package_version'] ?? '', $cert['_conformance_package_root'] ?? null, $cert['_reviewed_profile'] ?? null);
+            $health = $this->syntheticEnvelope($record, ['package_id' => $cert['_package_id']], $readinessOperation);
+            $health['environment'] = $record['environment'];
+            $health['input'] = ConformanceProfile::scenarios($readinessOperation, $cert['_package_id'], $cert['_manifest_version'] ?? 1, $cert['_package_version'] ?? '', $cert['_conformance_package_root'] ?? null, $cert['_reviewed_profile'] ?? null)[0]['input'];
+            $health['service_grant'] = 'readiness-no-services';
+            $health['request_budget'] = 0;
+        }
         $probe = ['docker', 'exec', '-i', '--env', 'PACKAGE_ROOT=/package', '--env', 'EXECUTION_REVISION='.$record['execution_uuid'], '--env', 'SERVICE_TRANSPORT=stdio', $name, 'timeout', '-s', 'KILL', '10', 'php', '-d', 'display_errors=0', '/opt/kit/bin/invoke.php'];
         $result = RuntimeProcess::invoke($probe, $health, static fn (array $request): array => throw new RuntimeException('readiness_services_denied'));
         if ($result->kind !== 'success') {
@@ -326,13 +530,17 @@ final class Platform
         $record['_operations'] = $cert['certification_summary']['operations'];
         $record['_package_version'] = $cert['_package_version'] ?? '';
         $record['_conformance_profile_sha256'] = $cert['_conformance_profile_sha256'] ?? null;
+        if ($isV3) {
+            $record['_manifest_version'] = 3;
+            $record['_protocol_version'] = '2';
+        }
 
         return $record;
     }
 
     public function invoke(array $envelope): Result
     {
-        Invocation::fromArray($envelope);
+        $invocation = Invocation::fromArray($envelope);
         $deployment = null;
         foreach (glob($this->state.'/deployments/*.json') as $file) {
             $candidate = json_decode(file_get_contents($file), true, 32, JSON_THROW_ON_ERROR);
@@ -350,8 +558,10 @@ final class Platform
             }
             $this->assertProductionBinding($deployment);
         }
-        if (! in_array($envelope['operation'], $deployment['_operations'], true)) {
-            return new Result('unsupported_operation', 'operation.not_certified');
+        if (! in_array($invocation->event(), $deployment['_operations'], true)) {
+            return $invocation->isV2()
+                ? Result::v2('unsupported_operation', 'operation.not_certified')
+                : new Result('unsupported_operation', 'operation.not_certified');
         }
         $image = Process::run(['docker', 'inspect', '--format', '{{.Image}}', $deployment['_container']], 10);
         if (! hash_equals('sha256:'.$deployment['executable_image_sha256'], $image)) {
@@ -434,8 +644,12 @@ final class Platform
                     $this->assertProductionBinding($deployment);
                 }
             } catch (\Throwable $exception) {
-                $refused[] = ['deployment' => basename($file, '.json'), 'package_id' => is_string($deployment['_package_id'] ?? null) ? $deployment['_package_id'] : null,
-                    'environment' => is_string($deployment['environment'] ?? null) ? $deployment['environment'] : null, 'reason' => $exception->getMessage()];
+                $refused[] = [
+                    'deployment' => basename($file, '.json'),
+                    'package_id' => is_string($deployment['_package_id'] ?? null) ? $deployment['_package_id'] : null,
+                    'environment' => is_string($deployment['environment'] ?? null) ? $deployment['environment'] : null,
+                    'reason' => $exception->getMessage(),
+                ];
             }
         }
 
@@ -448,20 +662,83 @@ final class Platform
             return false;
         }
         $this->assertConformanceProfileCurrent($cert);
+        if (($cert['_manifest_version'] ?? 1) === 3) {
+            return true;
+        }
 
         return ConformanceProfile::productionAllowed($cert['_package_id'], $cert['_package_version'] ?? '', $cert['_conformance_package_root'] ?? null, $cert['_reviewed_profile'] ?? null);
     }
 
     private function assertConformanceProfileCurrent(array $cert): void
     {
+        if (($cert['_manifest_version'] ?? 1) === 3) {
+            if (($cert['_conformance_profile_sha256'] ?? null) !== self::v3SmokeFingerprint($cert['_package_id'], $cert['_package_version'] ?? '')) {
+                throw new RuntimeException('conformance_profile_changed_after_certification');
+            }
+
+            return;
+        }
         if (($cert['_conformance_profile_sha256'] ?? null) !== ConformanceProfile::fingerprint($cert['_package_id'], $cert['_package_version'] ?? '', $cert['_conformance_package_root'] ?? null, $cert['_reviewed_profile'] ?? null)) {
             throw new RuntimeException('conformance_profile_changed_after_certification');
         }
     }
 
+    public static function v3SmokeFingerprint(string $packageId, string $packageVersion = ''): string
+    {
+        return hash('sha256', 'v3-smoke-v1:'.$packageId.':'.$packageVersion);
+    }
+
     private function syntheticEnvelope(array $record, array $manifest, string $operation): array
     {
         return ['protocol_version' => '1', 'invocation_id' => bin2hex(random_bytes(16)), 'command_id' => 'synthetic-command', 'attempt_id' => 'synthetic-attempt', 'correlation_id' => 'synthetic-correlation', 'package_id' => $manifest['package_id'], 'execution_revision' => $record['execution_uuid'], 'connection_id' => 'synthetic-connection', 'organization_id' => 'synthetic-organization', 'location_id' => 'synthetic-location', 'environment' => 'local', 'actor_id' => 'synthetic-actor', 'operation' => $operation, 'schema_version' => '1', 'routing_revision' => '1', 'configuration_revision' => '1', 'mapping_revision' => '1', 'credential_revision' => '1', 'idempotency_key' => 'synthetic-key', 'deadline' => gmdate('Y-m-d\TH:i:s\Z', time() + 30), 'request_budget' => 10, 'input' => ['order_id' => 'synthetic-order', 'authenticated_receipt' => true, 'receipt_handle' => 'synthetic-receipt', 'event_id' => 'synthetic-event'], 'service_grant' => 'pending'];
+    }
+
+    private function syntheticV2Envelope(array $record, array $manifest, string $event, array $input): array
+    {
+        return [
+            'protocol_version' => '2',
+            'invocation_id' => bin2hex(random_bytes(16)),
+            'command_id' => 'smoke-command',
+            'attempt_id' => 'smoke-attempt',
+            'correlation_id' => 'smoke-correlation',
+            'package_id' => $manifest['package_id'],
+            'execution_revision' => $record['execution_uuid'],
+            'connection_id' => 'smoke-connection',
+            'organization_id' => 'smoke-organization',
+            'location_id' => 'smoke-location',
+            'environment' => 'local',
+            'actor_id' => 'smoke-actor',
+            'event' => $event,
+            'operation' => $event,
+            'schema_version' => '2',
+            'routing_revision' => '1',
+            'configuration_revision' => '1',
+            'mapping_revision' => '1',
+            'credential_revision' => '1',
+            'idempotency_key' => 'smoke-key-'.bin2hex(random_bytes(8)),
+            'deadline' => gmdate('Y-m-d\TH:i:s\Z', time() + 30),
+            'request_budget' => 0,
+            'input' => $input,
+            'service_grant' => 'smoke-no-services',
+        ];
+    }
+
+    private static function copyPhpTree(string $source, string $destination): void
+    {
+        foreach (new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($source, \FilesystemIterator::SKIP_DOTS)) as $file) {
+            if ($file->isLink() || ! $file->isFile() || $file->getExtension() !== 'php') {
+                throw new RuntimeException('sdk_source_invalid');
+            }
+            $relative = substr($file->getPathname(), strlen($source) + 1);
+            $target = $destination.'/'.$relative;
+            if (! is_dir(dirname($target))) {
+                mkdir(dirname($target), 0755, true);
+            }
+            if (! copy($file->getPathname(), $target)) {
+                throw new RuntimeException('sdk_source_copy_failed');
+            }
+            chmod($target, 0644);
+        }
     }
 
     private static function sameDigests(mixed $left, mixed $right): bool
@@ -470,7 +747,8 @@ final class Platform
         foreach ([$left, $right] as $value) {
             if (! is_array($value) || count($value) !== count($keys) || array_diff($keys, array_keys($value)) !== []) {
                 return false;
-            }foreach ($value as $digest) {
+            }
+            foreach ($value as $digest) {
                 if (! is_string($digest) || ! preg_match('/\A[a-f0-9]{64}\z/D', $digest)) {
                     return false;
                 }
@@ -489,7 +767,8 @@ final class Platform
             if ($file->isFile()) {
                 $files[substr($file->getPathname(), strlen($root) + 1)] = hash_file('sha256', $file->getPathname());
             }
-        }ksort($files, SORT_STRING);
+        }
+        ksort($files, SORT_STRING);
 
         return hash('sha256', json_encode($files, JSON_THROW_ON_ERROR));
     }

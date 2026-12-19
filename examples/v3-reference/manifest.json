@@ -1,0 +1,282 @@
+{
+  "manifest_version": 3,
+  "protocol_version": "2",
+  "sdk_version": "^2.0",
+  "package_id": "uniscript/v3-reference-pos",
+  "publisher": "uniscript",
+  "integration_key": "v3-reference-pos",
+  "display_name": "UniScript Reference POS v3",
+  "vendor_family": "reference-pos",
+  "version": "1.0.0",
+  "runtime": {
+    "entrypoint": "src/Package.php",
+    "php": "^8.4",
+    "profile": "standard",
+    "extensions": [
+      "json",
+      "openssl",
+      "libxml",
+      "dom",
+      "xmlwriter"
+    ]
+  },
+  "capabilities": {
+    "required": [
+      "submit",
+      "cancel",
+      "status_webhooks",
+      "catalog_import",
+      "health_checks"
+    ],
+    "optional": [
+      "patient_directory",
+      "encrypted_webhooks"
+    ]
+  },
+  "egress": {
+    "sandbox": {
+      "hosts": [
+        "sandbox.reference-pos.example"
+      ]
+    },
+    "production": {
+      "hosts": [
+        "api.reference-pos.example"
+      ]
+    }
+  },
+  "webhooks": [
+    {
+      "key": "order_updates",
+      "label": "Order and Shipment Updates",
+      "methods": [
+        "POST"
+      ],
+      "auth": {
+        "mode": "hmac",
+        "header": "X-Reference-Signature",
+        "algorithm": "sha256",
+        "encoding": "hex",
+        "prefix": "sha256="
+      },
+      "encryption": {
+        "mode": "symmetric",
+        "algorithm": "aes-256-gcm",
+        "key_field": "webhook_decryption_key"
+      },
+      "max_body_bytes": 524288
+    }
+  ],
+  "entities": {
+    "patient": {
+      "search": true,
+      "list": true,
+      "create": true,
+      "manual_link": true,
+      "auto_suggest": true
+    },
+    "prescriber": {
+      "search": true,
+      "manual_link": true
+    }
+  },
+  "catalog": {
+    "sync": true,
+    "search": true,
+    "preview": true,
+    "discontinued_detection": true
+  },
+  "events": [
+    "package.describe",
+    "connection.validate",
+    "connection.test",
+    "connection.health_check",
+    "order.validate",
+    "order.submit",
+    "order.cancel",
+    "order.reconcile",
+    "webhook.authenticate",
+    "webhook.received",
+    "catalog.sync",
+    "catalog.search",
+    "entity.search",
+    "entity.create",
+    "ui.render",
+    "action.invoke"
+  ],
+  "actions": [
+    {
+      "key": "reference.refresh_status",
+      "label": "Refresh POS Status",
+      "slot": "orders.detail.fulfillment",
+      "mode": "sync",
+      "requires_permission": "pharmacy.orders.view"
+    }
+  ],
+  "configuration_schema": {
+    "type": "object",
+    "title": "Reference POS Connection Settings",
+    "description": "Non-secret pharmacy location settings for the Reference POS integration.",
+    "additionalProperties": false,
+    "required": [
+      "store_code",
+      "region"
+    ],
+    "x_ui": {
+      "groups": [
+        {
+          "key": "general",
+          "title": "Store Configuration"
+        },
+        {
+          "key": "workflow",
+          "title": "Patient Workflow",
+          "advanced": true
+        }
+      ],
+      "field_order": [
+        "store_code",
+        "region",
+        "auto_create_patient",
+        "timezone"
+      ]
+    },
+    "notices": [
+      {
+        "tone": "info",
+        "title": "Webhook Decryption",
+        "body": "Configure the shared AES-256-GCM decryption key in the UniScript Webhooks Hub.",
+        "slot": "connection.setup.banner"
+      }
+    ],
+    "error_guidance": {
+      "vendor.authentication_failed": {
+        "title": "POS API Key Rejected",
+        "guidance": "Verify the API key stored in connection credentials and retry the connection test.",
+        "suggested_action": "Update Credentials"
+      },
+      "order.missing_product_mapping": {
+        "title": "Unmapped Medication",
+        "guidance": "Map each order medication to a Reference POS catalog item before submitting.",
+        "suggested_action": "Map Catalog Items"
+      }
+    },
+    "properties": {
+      "store_code": {
+        "type": "string",
+        "title": "Store Code",
+        "minLength": 2,
+        "maxLength": 40,
+        "x_ui": {
+          "group": "general",
+          "widget": "text",
+          "placeholder": "STORE-100"
+        }
+      },
+      "region": {
+        "type": "string",
+        "title": "API Region",
+        "enum": [
+          "us-east",
+          "us-west"
+        ],
+        "x_ui": {
+          "group": "general",
+          "widget": "select",
+          "option_labels": {
+            "us-east": "US East",
+            "us-west": "US West"
+          }
+        }
+      },
+      "auto_create_patient": {
+        "type": "boolean",
+        "title": "Auto-Create Unlinked Patients",
+        "x_ui": {
+          "group": "workflow",
+          "widget": "switch",
+          "advanced": true,
+          "help_text": "Automatically create a POS patient record before order submission when unlinked."
+        }
+      },
+      "timezone": {
+        "type": "string",
+        "title": "Pharmacy Timezone",
+        "minLength": 3,
+        "maxLength": 64,
+        "x_ui": {
+          "group": "general",
+          "widget": "timezone"
+        }
+      }
+    }
+  },
+  "credential_schema": {
+    "type": "object",
+    "title": "Reference POS Credentials",
+    "additionalProperties": false,
+    "required": [
+      "api_key"
+    ],
+    "properties": {
+      "api_key": {
+        "type": "string",
+        "title": "POS API Key",
+        "minLength": 8,
+        "maxLength": 256
+      },
+      "webhook_signing_secret": {
+        "type": "string",
+        "title": "Webhook HMAC Signing Secret",
+        "minLength": 8,
+        "maxLength": 256
+      },
+      "webhook_decryption_key": {
+        "type": "string",
+        "title": "Webhook AES-256-GCM Decryption Key",
+        "minLength": 16,
+        "maxLength": 256
+      }
+    }
+  },
+  "resource_schemas": {
+    "order_mapping": {
+      "type": "object",
+      "title": "POS Drug Mapping",
+      "additionalProperties": false,
+      "required": [
+        "vendor_product_id"
+      ],
+      "properties": {
+        "vendor_product_id": {
+          "type": "string",
+          "title": "POS Product ID",
+          "minLength": 1,
+          "maxLength": 80,
+          "x_ui": {
+            "widget": "catalog_picker"
+          }
+        },
+        "pack_code": {
+          "type": "string",
+          "title": "Pack Code",
+          "maxLength": 40
+        }
+      }
+    }
+  },
+  "ui": {
+    "profile": "declarative-v2",
+    "slots": [
+      "connection.setup.banner",
+      "connection.health.panel",
+      "patients.show.pos_mapping",
+      "orders.detail.fulfillment",
+      "sender.order.fulfillment"
+    ]
+  },
+  "support": {
+    "email": "integrations@uniscript.example",
+    "documentation": "https://docs.uniscript.example/pos-sdk-v2"
+  }
+}

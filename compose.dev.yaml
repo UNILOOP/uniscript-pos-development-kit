@@ -21,6 +21,7 @@ services:
       dockerfile: docker/Dev.Dockerfile
     command: [php, -S, "0.0.0.0:8080", bin/workbench.php]
     environment:
+      PHP_CLI_SERVER_WORKERS: "1"
       KIT_WORKSPACE: /workspace
       KIT_FIXTURES: /developer-fixtures
       WORKBENCH_STATE: /data/workbench
@@ -70,6 +71,8 @@ services:
   control-plane:
     <<: *trusted
     command: [php, bin/dev-service.php, control-plane]
+    environment:
+      PHP_CLI_SERVER_WORKERS: ${PHP_CLI_SERVER_WORKERS:-4}
     depends_on:
       init: {condition: service_completed_successfully}
     volumes: [/var/run/docker.sock:/var/run/docker.sock, cp-config:/config:ro, platform-data:/state]
@@ -84,6 +87,8 @@ services:
   broker:
     <<: *unprivileged
     command: [php, bin/dev-service.php, broker]
+    environment:
+      PHP_CLI_SERVER_WORKERS: "1"
     depends_on:
       init: {condition: service_completed_successfully}
     volumes: [broker-config:/config:ro, broker-data:/data]
@@ -91,6 +96,8 @@ services:
   mock-pos:
     <<: *unprivileged
     command: [php, bin/dev-service.php, mock]
+    environment:
+      PHP_CLI_SERVER_WORKERS: "1"
     depends_on:
       init: {condition: service_completed_successfully}
     volumes: [mock-config:/config:ro, mock-data:/data]
@@ -98,6 +105,8 @@ services:
   callbacks:
     <<: *unprivileged
     command: [php, bin/dev-service.php, callback]
+    environment:
+      PHP_CLI_SERVER_WORKERS: "1"
     depends_on:
       init: {condition: service_completed_successfully}
     volumes: [callback-config:/config:ro, callback-data:/data]
@@ -105,6 +114,8 @@ services:
   operator:
     <<: *unprivileged
     command: [php, bin/dev-service.php, operator]
+    environment:
+      PHP_CLI_SERVER_WORKERS: "1"
     depends_on:
       init: {condition: service_completed_successfully}
       control-plane: {condition: service_started}
