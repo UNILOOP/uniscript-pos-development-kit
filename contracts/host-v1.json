@@ -7,10 +7,12 @@
     "runtime": {
         "php": "^8.4",
         "sdk_versions": [
-            "^1.0"
+            "^1.0",
+            "^2.0"
         ],
         "protocol_versions": [
-            "1"
+            "1",
+            "2"
         ],
         "profiles": [
             "standard"
@@ -44,7 +46,25 @@
             "storage.write",
             "resources.read",
             "commands.propose",
-            "http.request"
+            "http.request",
+            "storage.get",
+            "storage.put",
+            "storage.delete",
+            "crypto.hmac",
+            "crypto.verify_hmac",
+            "crypto.verify_secret",
+            "crypto.jwt_sign",
+            "crypto.derive_key",
+            "crypto.encrypt",
+            "crypto.decrypt",
+            "crypto.jwe_encrypt",
+            "crypto.jwe_decrypt",
+            "http.send",
+            "http.acquire_token",
+            "http.invalidate_token",
+            "documents.resolve_prescription_pdf",
+            "documents.render_pdf",
+            "commands.emit"
         ],
         "result_kinds": [
             "success",
@@ -417,17 +437,6 @@
             "purpose_pattern": "[^<>\\x00-\\x1f\\x7f]{1,140}",
             "result": "health.probe.data.api_permissions"
         },
-        "bridge": {
-            "path": "schemas/bridge.json",
-            "maximum_bytes": 65536,
-            "required": [
-                "profile",
-                "operation",
-                "default",
-                "notice",
-                "controls"
-            ]
-        },
         "health": {
             "operation": "health.probe",
             "disabled": false
@@ -516,13 +525,7 @@
                 "service_request_bytes": 131072,
                 "response_bytes": 1048576
             },
-            "package_overrides": {
-                "uniscript/lifefile-v2": {
-                    "invocation_bytes": 12582912,
-                    "service_request_bytes": 12582912,
-                    "response_bytes": 12582912
-                }
-            },
+            "package_overrides": [],
             "release_declared": {
                 "fields": [
                     "invocation_bytes",
@@ -535,7 +538,7 @@
         },
         "ui_bytes": 2097152,
         "ui_files": 100,
-        "inbound_body_bytes": 65536,
+        "inbound_body_bytes": 524288,
         "host_request_bytes": 131072,
         "host_value_bytes": 65536,
         "host_response_bytes": 262144

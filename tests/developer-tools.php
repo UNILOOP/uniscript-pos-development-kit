@@ -64,14 +64,12 @@ $check($first['final_approval'] === false, 'export does not certify or approve')
 $requirements = ['contract_version' => 1, 'transport_profiles' => ['custom.orders'], 'verification_profile' => null, 'inbound_profiles' => []];
 file_put_contents($project.'/host-requirements.json', json_encode($requirements, JSON_THROW_ON_ERROR));
 $manifest = Manifest::read($project);
-$manifest['bridge'] = 'schemas/bridge.json';
 $manifest['operations'][] = ['key' => 'custom.api.execute'] + $manifest['operations'][0];
 file_put_contents($project.'/integration.json', json_encode($manifest, JSON_THROW_ON_ERROR));
-file_put_contents($project.'/schemas/bridge.json', json_encode(['profile' => 'custom.orders', 'operation' => 'custom.api.execute', 'default' => 'currentAccount', 'notice' => 'Check your account.', 'controls' => (object) []], JSON_THROW_ON_ERROR));
 $requested = DeveloperTools::export($project, $root.'/requested.zip');
 $check($requested['requested_host_profiles'] === $requirements, 'submission report carries exact requested profile names without authorizing them');
 $archive = new ZipArchive;
-$check($archive->open($requested['zip']) === true && $archive->locateName($manifest['bridge']) !== false && $archive->locateName($manifest['ui']['entrypoint']) !== false, 'A custom publisher can export both a registered API form and static screens');
+$check($archive->open($requested['zip']) === true && $archive->locateName($manifest['ui']['entrypoint']) !== false, 'A custom publisher can export requested profiles and static screens');
 $archive->close();
 $check(is_file($root.'/first.zip.report.json'), 'separate submission report');
 foreach ([['new', 'acme/custom', '../escaped'], ['scenarios', '../escaped'], ['package', '../escaped', 'result.zip'], ['package', 'package', '../escaped.zip']] as $arguments) {

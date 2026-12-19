@@ -31,7 +31,6 @@ Run `./dev-kit new acme/my-pos my-pos`. Edit `workspace/my-pos`. Use `src/` for 
 | `api_permissions` | Optional list of vendor API permissions shown at setup and during health checks |
 | `health` | Set to `true` with a `health.probe` operation or `false` when unavailable |
 | `order_fields` | Optional inputs requested for `orders.submit` from the host contract |
-| `bridge` | Optional `schemas/bridge.json` for a registered API connector |
 | `support` | Support email and documentation URL |
 
 Use the checked-in contract and examples for exact shapes and limits. The supported schema subset is deliberately bounded; arbitrary JSON Schema references/keywords are not guaranteed. Validate definitions before building forms around them.
@@ -78,28 +77,3 @@ The default `tools` template runs offline. Open its connection in the workbench 
 - Return `success` with a stable, non-sensitive reason code. Run history contains metadata only. Check the vendor before repeating an operation with an unknown outcome.
 
 The [host contract](../contracts/host-v1.json) publishes the tool JSON Schema at `manifest.tool.schema`, optional order fields, triggers, host services and limits. Download the same definitions from the UniScript website at `/docs/pos`. Include each declared service in at least one case for that tool.
-
-## Add a form for a registered API connector
-
-Skip this step for ordinary tools. If UniScript has registered a managed connector for your package, add `"bridge": "schemas/bridge.json"` to your v2 manifest. Request the connector's transport profile in `host-requirements.json` and declare its handler key in `operations`. Create `schemas/bridge.json` with the five fields below.
-
-```json
-{
-  "profile": "acme.api",
-  "operation": "acme.api.execute",
-  "default": "findPatient",
-  "notice": "Search by patient email.",
-  "controls": {
-    "findPatient": {
-      "parameters.query.email": { "label": "Email", "type": "email" }
-    },
-    "currentAccount": {}
-  }
-}
-```
-
-The host opens the `default` API operation and displays the plain-text `notice` (up to 500 characters). Key `controls` by API operation ID and then by dotted field path. Use `{}` for an operation with no controls. IDs start with a letter and allow letters, digits and underscores. Field paths also allow numeric segments such as `body.0.id`. Avoid `constructor`, `prototype` and `__proto__` in either.
-
-Each field needs a plain-text `label` of 1–120 characters. Choose a `type` of `text`, `email`, `tel` or `pdf`, list choices in `options` (1–120 characters per choice), or use a host picker via `source` (`order`, `patient`, `prescription` or `webhook`). Set `optional` or `multiple` to a boolean as needed. Use `exclude` with another field's path to prevent selecting the same value twice.
-
-Keep the file within 65,536 bytes. These hints describe a form. UniScript still verifies the registered package, operation and transport profile and controls access to the vendor. You can include a [static UI](ui.md) in the same ZIP.

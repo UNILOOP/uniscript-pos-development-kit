@@ -124,46 +124,13 @@ foreach ([null, (object) [], [$permission, $permission], [['id' => 'bad id'] + $
     writeManifest($manifest + ['api_permissions' => $invalid]);
     denied(fn () => Manifest::read($root));
 }
-$withBridge = $manifest + ['bridge' => 'schemas/bridge.json', 'health' => true, 'order_fields' => ['omit_catalog_name', 'patient_reference']];
-$bridge = [
-    'profile' => 'acme.api',
-    'operation' => 'orders.validate',
-    'default' => 'validateOrder',
-    'notice' => 'Select an order.',
-    'controls' => [
-        'token' => (object) [],
-        'validateOrder' => [
-            'body.0.references' => ['label' => 'Other orders', 'source' => 'order', 'multiple' => true, 'exclude' => 'body.primary'],
-            'body.delivery' => ['label' => 'Delivery', 'options' => ['Pickup', 'Shipping']],
-            'parameters.email' => ['label' => 'Email', 'type' => 'email', 'optional' => true],
-        ],
-    ],
-];
-$saveBridge = static fn (array $definition): int => file_put_contents($root.'/schemas/bridge.json', json_encode($definition, JSON_THROW_ON_ERROR));
-writeManifest($withBridge);
-denied(fn () => Manifest::read($root));
-$saveBridge($bridge);
-denied(fn () => Manifest::read($root));
-file_put_contents($root.'/host-requirements.json', json_encode(['contract_version' => 1, 'transport_profiles' => ['acme.api'], 'verification_profile' => null, 'inbound_profiles' => []], JSON_THROW_ON_ERROR));
-check(Manifest::read($root)['bridge'] === 'schemas/bridge.json', 'Bridge, health and optional order input declarations are accepted together');
-foreach ([['bridge' => '../bridge.json'], ['bridge' => null], ['health' => false], ['order_fields' => ['unknown']]] as $invalid) {
-    writeManifest($invalid + $withBridge);
+$withOptions = $manifest + ['health' => true, 'order_fields' => ['omit_catalog_name', 'patient_reference']];
+writeManifest($withOptions);
+check(Manifest::read($root)['health'] === true && Manifest::read($root)['order_fields'] === ['omit_catalog_name', 'patient_reference'], 'Health and optional order input declarations are accepted together');
+foreach ([['bridge' => 'schemas/bridge.json'], ['bridge' => null], ['health' => false], ['order_fields' => ['unknown']]] as $invalid) {
+    writeManifest($invalid + $withOptions);
     denied(fn () => Manifest::read($root));
 }
-writeManifest($withBridge);
-foreach ([['extra' => true], ['profile' => 'different.api'], ['operation' => 'missing.operation'], ['default' => 'constructor'],
-    ['notice' => '<img>'], ['notice' => str_repeat('a', 501)], ['controls' => []], ['controls' => ['token' => []]],
-    ['controls' => ['prototype' => (object) []]], ['controls' => ['find' => ['body.__proto__.x' => ['label' => 'ID']]]]] as $invalid) {
-    $saveBridge($invalid + $bridge);
-    denied(fn () => Manifest::read($root));
-}
-foreach ([['label' => ' '], ['source' => 'credentials'], ['type' => 'script'], ['optional' => 1], ['multiple' => null], ['href' => 'url'],
-    ['exclude' => 'body.constructor'], ['options' => ['<script>']], ['options' => ['']], ['options' => (object) []]] as $invalid) {
-    $saveBridge(['controls' => ['find' => ['body.id' => $invalid + ['label' => 'ID']]]] + $bridge);
-    denied(fn () => Manifest::read($root));
-}
-file_put_contents($root.'/schemas/bridge.json', str_pad(json_encode($bridge, JSON_THROW_ON_ERROR), 65537));
-denied(fn () => Manifest::read($root));
 writeManifest($original);
 check(Manifest::read($root)['manifest_version'] === 1, 'manifest v1 preserved');
-echo json_encode(['result' => 'passed', 'assertions' => $assertions],JSON_THROW_ON_ERROR)."\n";
+echo json_encode(['result' => 'passed', 'assertions' => $assertions], JSON_THROW_ON_ERROR)."\n";

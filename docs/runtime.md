@@ -32,6 +32,8 @@ Unknown remote outcomes must prevent automatic resubmission and provide reconcil
 
 ## All host functions
 
+### Protocol 1
+
 Use `Services::request($service, $action, $arguments)`:
 
 | Function | Contract |
@@ -41,6 +43,32 @@ Use `Services::request($service, $action, $arguments)`:
 | `resources.read` | Authorized typed resource/opaque handle from current invocation |
 | `commands.propose` | A `normalized_event` proposal bound to the authenticated inbound receipt; the host validates and applies it |
 | `http.request` | Registered profile plus allowed operation, bounded parameters/body; host owns auth and egress |
+
+### Protocol 2
+
+Protocol 2 packages (`sdk_version: "^2.0"`, `protocol_version: "2"`) invoke typed host services via the POS SDK v2 clients or `Services::request($service, $action, $arguments)`:
+
+| Function | Contract |
+| --- | --- |
+| `storage.get` | Read scoped key-value record and current revision |
+| `storage.put` | Bounded JSON write with optional optimistic `expected_revision` |
+| `storage.delete` | Delete scoped key-value record with optional `expected_revision` |
+| `resources.read` | Read host-scoped mapping, catalog, or external reference handle |
+| `crypto.hmac` | Compute host-side HMAC using a connection or endpoint credential field |
+| `crypto.verify_hmac` | Constant-time HMAC verification against a host-owned secret |
+| `crypto.verify_secret` | Constant-time secret equality check against a host-owned secret |
+| `crypto.jwt_sign` | Sign a short-lived JWT on the host and return an opaque token handle |
+| `crypto.derive_key` | Derive a key on the host (HKDF/PBKDF2) and return only an opaque key handle |
+| `crypto.encrypt` | Encrypt plaintext on the host using a host-owned credential or derived key handle |
+| `crypto.decrypt` | Decrypt ciphertext on the host using a host-owned credential or derived key handle |
+| `crypto.jwe_encrypt` | Encrypt plaintext into compact JWE using a host-owned credential key |
+| `crypto.jwe_decrypt` | Decrypt compact JWE on the host using a host-owned credential key |
+| `http.send` | Policy-enforced outbound HTTP request through host egress proxy with secret injection |
+| `http.acquire_token` | Acquire and cache an outbound auth token on the host, returning an opaque handle |
+| `http.invalidate_token` | Evict a cached outbound auth token handle on the host |
+| `documents.resolve_prescription_pdf` | Resolve an authorized prescription PDF handle/bytes for the current order |
+| `documents.render_pdf` | Render a bounded structured or HTML specification to a sanitized PDF on the host |
+| `commands.emit` | Emit typed Protocol 2 outcomes for host validation and state application |
 
 `catalog.preview` returns typed proposals in its operation result; it does not submit a catalog command through `commands.propose`.
 

@@ -7,11 +7,12 @@ require dirname(__DIR__).'/bootstrap.php';
 use UniScript\Integration\HostContract;
 use UniScript\Integration\HostRequirements;
 use UniScript\Integration\JsonDocument;
+use UniScript\Integration\ScopedServices;
 
 $assertions = 0;
 $check = static function (bool $condition, string $label) use (&$assertions): void {
     $assertions++;
-    if (!$condition) {
+    if (! $condition) {
         throw new RuntimeException('failed:'.$label);
     }
 };
@@ -20,6 +21,7 @@ $reject = static function (callable $call, string $label) use ($check): void {
         $call();
     } catch (InvalidArgumentException) {
         $check(true, $label);
+
         return;
     }
     $check(false, $label);
@@ -27,9 +29,23 @@ $reject = static function (callable $call, string $label) use ($check): void {
 $contract = HostContract::read();
 HostContract::assertCompatible($contract);
 $check(strlen(HostContract::digest()) === 64, 'stable contract digest');
+$check($contract['runtime']['protocol_versions'] === ['1', '2'], 'protocol v1 and v2 supported');
+$check($contract['runtime']['sdk_versions'] === ['^1.0', '^2.0'], 'sdk v1 and v2 supported');
+$expectedServices = array_values(array_unique([...ScopedServices::V1_SERVICES, ...ScopedServices::V2_SERVICES]));
+$check(
+    array_diff($expectedServices, $contract['runtime']['host_services']) === []
+        && array_diff($contract['runtime']['host_services'], $expectedServices) === []
+        && in_array('crypto.derive_key', $contract['runtime']['host_services'], true)
+        && in_array('documents.resolve_prescription_pdf', $contract['runtime']['host_services'], true)
+        && in_array('documents.render_pdf', $contract['runtime']['host_services'], true),
+    'host_services match v1 and v2 scoped services'
+);
+$check($contract['limits']['inbound_body_bytes'] === 524288, 'inbound webhook body limit is 512 KiB');
+$check($contract['limits']['payload_profiles']['package_overrides'] === [], 'legacy package payload overrides retired');
+$check(! array_key_exists('bridge', $contract['manifest']), 'legacy host connector bridge field retired');
 $check(HostContract::surface('sender.order.details')['actions'] === [], 'sender has no mutations');
 $check(HostContract::surface('connection.setup')['actions'] === ['config.save'], 'only declared setup mutation');
-$check(!in_array('credentials.read', HostContract::operations(), true), 'credentials stay host owned');
+$check(! in_array('credentials.read', HostContract::operations(), true), 'credentials stay host owned');
 $check(hash_file('sha256', dirname(__DIR__).'/ui/bridge.ts') === $contract['ui']['bridge_sha256'], 'bridge source matches actual host export');
 $reject(static fn () => HostContract::surface('invented.screen'), 'unknown surface denied');
 foreach ([

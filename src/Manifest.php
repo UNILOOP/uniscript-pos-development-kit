@@ -92,7 +92,7 @@ final class Manifest
         $required = $keys;
         if ($version === 2) {
             $required = [...$required, 'configuration_schema', 'credential_schema'];
-            $keys = [...$keys, 'configuration_schema', 'credential_schema', 'resource_schemas', 'ui', 'health', 'order_fields', 'api_permissions', 'bridge'];
+            $keys = [...$keys, 'configuration_schema', 'credential_schema', 'resource_schemas', 'ui', 'health', 'order_fields', 'api_permissions'];
         }
         if (! is_array($manifest) || array_diff($required, array_keys($manifest)) !== [] || array_diff(array_keys($manifest), $keys) !== []) {
             throw new InvalidArgumentException('manifest_fields');
@@ -146,9 +146,6 @@ final class Manifest
         $requirements = HostRequirements::read($root);
         if (($requirements['contract_version'] ?? 1) === 2 && $requirements['package_id'] !== $manifest['package_id']) {
             throw new InvalidArgumentException('host_requirements_package_ownership');
-        }
-        if (array_key_exists('bridge', $manifest)) {
-            self::bridge($root, $manifest, $requirements['transport_profiles'] ?? [], $contract['manifest']['bridge']);
         }
         foreach (['composer.json', 'composer.lock'] as $file) {
             JsonDocument::decode(file_get_contents($root.'/'.$file), true);
@@ -656,48 +653,6 @@ final class Manifest
             }
             $seen[$permission['id']] = true;
         }
-    }
-
-    private static function bridge(string $root, array $manifest, array $profiles, array $contract): void
-    {
-        $path = realpath($root).'/'.$contract['path'];
-        if ($manifest['bridge'] !== $contract['path'] || realpath($path) !== $path || ! is_file($path) || filesize($path) > $contract['maximum_bytes']) {
-            throw new InvalidArgumentException('manifest_bridge_file');
-        }
-        $bridge = JsonDocument::decode(file_get_contents($path));
-        if (! $bridge instanceof stdClass || array_diff(array_keys((array) $bridge), $contract['required'])
-            || ! in_array($bridge->profile ?? null, $profiles, true) || ! in_array($bridge->operation ?? null, array_column($manifest['operations'], 'key'), true)
-            || ! self::bridgeKey($bridge->default ?? null) || ! self::bridgeText($bridge->notice ?? null, 500) || ! ($bridge->controls ?? null) instanceof stdClass) {
-            throw new InvalidArgumentException('manifest_bridge_definition');
-        }
-        foreach ($bridge->controls as $operation => $controls) {
-            if (! self::bridgeKey($operation) || ! $controls instanceof stdClass) {
-                throw new InvalidArgumentException('manifest_bridge_controls');
-            }
-            foreach ($controls as $field => $control) {
-                if (! self::bridgeKey($field, true) || ! $control instanceof stdClass
-                    || array_diff(array_keys((array) $control), ['label', 'type', 'source', 'multiple', 'optional', 'exclude', 'options'])
-                    || in_array(null, (array) $control, true) || ! self::bridgeText($control->label ?? null)
-                    || ! in_array($control->type ?? 'text', ['text', 'tel', 'email', 'pdf'], true)
-                    || (isset($control->source) && ! in_array($control->source, ['patient', 'prescription', 'webhook', 'order'], true))
-                    || ! is_bool($control->multiple ?? false) || ! is_bool($control->optional ?? false)
-                    || (isset($control->exclude) && ! self::bridgeKey($control->exclude, true))
-                    || (isset($control->options) && (! is_array($control->options) || ! array_all($control->options, static fn (mixed $option): bool => self::bridgeText($option))))) {
-                    throw new InvalidArgumentException('manifest_bridge_field');
-                }
-            }
-        }
-    }
-
-    private static function bridgeKey(mixed $key, bool $path = false): bool
-    {
-        return is_string($key) && preg_match($path ? '/\A[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)*\z/D' : '/\A[A-Za-z][A-Za-z0-9_]*\z/D', $key)
-            && ! array_intersect(explode('.', $key), ['__proto__', 'constructor', 'prototype']);
-    }
-
-    private static function bridgeText(mixed $text, int $maximum = 120): bool
-    {
-        return is_string($text) && trim($text) !== '' && preg_match('/\A[^<>\x00-\x1f\x7f]{1,'.$maximum.'}\z/uD', $text) === 1;
     }
 
     private static function tools(array &$manifest, array $contract): void

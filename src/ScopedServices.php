@@ -25,6 +25,7 @@ final class ScopedServices implements Services
         'crypto.verify_hmac',
         'crypto.verify_secret',
         'crypto.jwt_sign',
+        'crypto.derive_key',
         'crypto.encrypt',
         'crypto.decrypt',
         'crypto.jwe_encrypt',
