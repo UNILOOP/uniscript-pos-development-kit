@@ -34,16 +34,12 @@
     ]
   },
   "egress": {
-    "sandbox": {
-      "hosts": [
-        "sandbox.reference-pos.example"
-      ]
-    },
-    "production": {
-      "hosts": [
-        "api.reference-pos.example"
-      ]
-    }
+    "sandbox": [
+      "https://sandbox.reference-pos.example"
+    ],
+    "production": [
+      "https://api.reference-pos.example"
+    ]
   },
   "webhooks": [
     {
@@ -153,12 +149,12 @@
       "vendor.authentication_failed": {
         "title": "POS API Key Rejected",
         "guidance": "Verify the API key stored in connection credentials and retry the connection test.",
-        "suggested_action": "Update Credentials"
+        "suggested_action": "connection.update_credentials"
       },
       "order.missing_product_mapping": {
         "title": "Unmapped Medication",
         "guidance": "Map each order medication to a Reference POS catalog item before submitting.",
-        "suggested_action": "Map Catalog Items"
+        "suggested_action": "catalog.map_items"
       }
     },
     "properties": {

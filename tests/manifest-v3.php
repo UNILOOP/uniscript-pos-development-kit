@@ -57,34 +57,51 @@ try {
     $reject(static fn () => Manifest::read($pkg), 'ambiguous_manifest_rejected');
     unlink($pkg.'/integration.json');
 
-    // 3. Egress host allowlist validation (exact + valid wildcard allowed; IPs/localhost/single-label wildcard/schemes rejected)
+    // 3. Egress origin allowlist validation matching host PackageEgressPolicy (exact HTTPS origins, https://*.domain.tld, optional port, config_base_url_field)
     $goodEgress = $baseManifest;
     $goodEgress['egress'] = [
-        'sandbox' => ['hosts' => ['sandbox.vendor.example', '*.lifefile.net'], 'allow_connection_configured_origin' => false],
-        'production' => ['hosts' => ['api.vendor.example']],
+        'sandbox' => ['https://sandbox.vendor.example', 'https://*.lifefile.net:8443'],
+        'production' => ['https://api.vendor.example'],
         'allow_connection_configured_origin' => true,
+        'config_base_url_field' => 'pharmacy_api_url',
     ];
     $writeManifest($goodEgress);
-    $check(Manifest::read($pkg)['egress']['allow_connection_configured_origin'] === true, 'valid_egress_accepted');
+    $readEgress = Manifest::read($pkg)['egress'];
+    $check($readEgress['allow_connection_configured_origin'] === true && $readEgress['config_base_url_field'] === 'pharmacy_api_url', 'valid_egress_accepted');
+
+    // config_base_url_field requires allow_connection_configured_origin: true
+    $badConfigField = $baseManifest;
+    $badConfigField['egress'] = ['sandbox' => ['https://sandbox.vendor.example'], 'allow_connection_configured_origin' => false, 'config_base_url_field' => 'base_url'];
+    $writeManifest($badConfigField);
+    $reject(static fn () => Manifest::read($pkg), 'egress_config_base_url_without_flag_rejected');
+
+    // Duplicate canonical origins rejected (case + default :443)
+    $dupEgress = $baseManifest;
+    $dupEgress['egress'] = ['production' => ['https://api.vendor.example', 'https://API.VENDOR.EXAMPLE:443']];
+    $writeManifest($dupEgress);
+    $reject(static fn () => Manifest::read($pkg), 'egress_duplicate_canonical_rejected');
 
     foreach ([
-        '127.0.0.1',
-        '169.254.169.254',
-        'localhost',
-        'api.localhost',
-        'db.internal',
-        'printer.local',
-        '*.com',
-        '*',
-        'https://api.vendor.example',
-        'api.vendor.example:443',
-        'api.vendor.example/v1',
-        'API.VENDOR.EXAMPLE',
-    ] as $badHost) {
+        'api.vendor.example',
+        'http://api.vendor.example',
+        'https://127.0.0.1',
+        'https://169.254.169.254',
+        'https://localhost',
+        'https://api.localhost',
+        'https://db.internal',
+        'https://printer.local',
+        'https://*.com',
+        'https://*.co.uk',
+        'https://*',
+        'https://api.vendor.example/v1',
+        'https://user@api.vendor.example',
+        'https://api.vendor.example?x=1',
+        'https://api.vendor.example#frag',
+    ] as $badOrigin) {
         $bad = $baseManifest;
-        $bad['egress'] = ['production' => ['hosts' => [$badHost]]];
+        $bad['egress'] = ['production' => [$badOrigin]];
         $writeManifest($bad);
-        $reject(static fn () => Manifest::read($pkg), 'bad_egress_rejected:'.$badHost);
+        $reject(static fn () => Manifest::read($pkg), 'bad_egress_rejected:'.$badOrigin);
     }
 
     // 4. Enriched x_ui validation: BiDi spoofing, HTML tags, invalid widgets, unsafe anchors rejected
@@ -107,6 +124,16 @@ try {
     $goodAnchor['configuration_schema']['notices'][0]['anchor'] = '#webhook-setup';
     $writeManifest($goodAnchor);
     $check(Manifest::read($pkg)['manifest_version'] === 3, 'safe_notice_anchor_accepted');
+
+    $badSuggestedAction = $baseManifest;
+    $badSuggestedAction['configuration_schema']['error_guidance']['vendor.authentication_failed']['suggested_action'] = 'Update Credentials';
+    $writeManifest($badSuggestedAction);
+    $reject(static fn () => Manifest::read($pkg), 'prose_suggested_action_rejected');
+
+    $badCredCopyable = $baseManifest;
+    $badCredCopyable['credential_schema']['properties']['api_key']['x_ui'] = ['copyable' => true];
+    $writeManifest($badCredCopyable);
+    $reject(static fn () => Manifest::read($pkg), 'credential_copyable_rejected');
 
     // 5. Host-owned vault invariant: mapping & sender_override schemas cannot contain secrets or credential names
     $badMapping = $baseManifest;

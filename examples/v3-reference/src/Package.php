@@ -29,7 +29,6 @@ use UniScript\PosSdk\Outcomes\OrderRejected;
 use UniScript\PosSdk\Outcomes\OrderRejectedByPos;
 use UniScript\PosSdk\Outcomes\OrderShipmentUpdated;
 use UniScript\PosSdk\Outcomes\OrderStatusUpdated;
-use UniScript\PosSdk\Outcomes\UiBlocks;
 use UniScript\PosSdk\Outcomes\UiProjections;
 use UniScript\PosSdk\Outcomes\WebhookAuthenticated;
 use UniScript\PosSdk\Package;
@@ -259,10 +258,15 @@ return Package::define()
                         ['label' => 'POS Patient ID', 'value' => SafeErrorBuilder::sanitizeText($patientRef, 80), 'copyable' => true],
                         ['label' => 'Status', 'value' => 'Accepted', 'tone' => 'success'],
                     ]),
-                ], badge: UiBuilder::badge('Accepted', 'success')),
+                ], badge: UiBuilder::inlineBadge('Accepted', 'success')),
             ],
             routeVersion: 1,
-            redactedPayload: ['milestone' => 'accepted', 'pos_linked' => true],
+            redactedPayload: UiBuilder::senderFulfillment(
+                milestoneCode: 'accepted',
+                trackingPresent: false,
+                shipped: false,
+                delivered: false,
+            ),
             ttlSeconds: 3600,
         ));
 
@@ -527,12 +531,24 @@ return Package::define()
         ]));
     }, 'orders.detail.fulfillment')
 
-    ->onUiRender(static function (UiRenderEvent $event): UiBlocks {
-        $milestone = (string) ($event->context()['milestone'] ?? 'accepted');
+    ->onUiRender(static function (UiRenderEvent $event): array {
+        $context = $event->context();
+        $milestone = (string) ($context['milestone'] ?? 'accepted');
+        $allowedMilestones = ['received', 'accepted', 'in_progress', 'ready', 'shipped', 'delivered', 'completed', 'cancelled'];
+        if (! in_array($milestone, $allowedMilestones, true)) {
+            $milestone = 'accepted';
+        }
+        $delivered = in_array($milestone, ['delivered', 'completed'], true);
+        $shipped = $delivered || $milestone === 'shipped';
 
-        return new UiBlocks(blocks: [
-            UiBuilder::badge(SafeErrorBuilder::sanitizeText(ucfirst($milestone), 40), $milestone === 'completed' ? 'success' : 'info'),
-        ]);
+        return UiBuilder::senderFulfillment(
+            milestoneCode: $milestone,
+            trackingPresent: (bool) ($context['tracking_present'] ?? $shipped),
+            shipped: $shipped,
+            delivered: $delivered,
+            carrier: isset($context['carrier']) && is_string($context['carrier']) ? $context['carrier'] : null,
+            date: isset($context['date']) && is_string($context['date']) ? $context['date'] : null,
+        );
     }, 'sender.order.fulfillment')
 
     ->onAction(static function (ActionEvent $event, Host $host) use ($baseUrl, $authHeaders, $normalizeStatus): ActionResult {

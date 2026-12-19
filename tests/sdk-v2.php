@@ -106,51 +106,73 @@ $check($errBuilder->hasErrors() && $errBuilder->fieldErrors()[0]['message_parame
 $check(SafeErrorBuilder::mapVendorError(401) === 'vendor.authentication_failed', 'vendor_401_mapped');
 $check(SafeErrorBuilder::mapVendorError(422, 'E_NDC', ['E_NDC' => 'order.invalid_ndc']) === 'order.invalid_ndc', 'vendor_code_mapped');
 
-// 5. UiBuilder covers all 15 Tier 1 primitives + enforces security bounds
+// 5. UiBuilder covers all 15 Tier 1 primitives (19 types) + strict sender.order.fulfillment allowlist + exact host closed keys
 $tree = UiBuilder::make()
-    ->add(UiBuilder::banner('info', 'Connected', 'Ready for orders'))
+    ->add(UiBuilder::banner('info', 'Connected', 'Ready for orders', icon: 'info'))
     ->add(UiBuilder::grid([
         UiBuilder::card('Summary', [
-            UiBuilder::keyValueList([['label' => 'Store', 'value' => 'STORE-1', 'copyable' => true]]),
+            UiBuilder::keyValueList([['label' => 'Store', 'value' => 'STORE-1', 'copyable' => true, 'badge' => UiBuilder::badge('Live', 'success')]]),
             UiBuilder::checklist([['label' => 'Auth', 'status' => 'pass', 'level' => 'required']]),
             UiBuilder::timeline([['label' => 'Accepted', 'status' => 'completed', 'timestamp' => '2026-12-19T10:00:00Z']]),
         ], subtitle: 'Live', badge: UiBuilder::badge('Active', 'success'), footerActions: [
             UiBuilder::actionGroup([
                 UiBuilder::actionButton('pos.sync', 'Sync Now', ['variant' => 'primary', 'mode' => 'async']),
-                UiBuilder::documentAction('upload_pdf', 'Upload Rx PDF', ['max_bytes' => 8388608]),
+                UiBuilder::documentAction('upload_pdf', 'pos.upload_rx', 'Upload Rx PDF', ['max_bytes' => 8388608, 'accept_mime_types' => ['application/pdf']]),
             ]),
         ]),
         UiBuilder::stack([
-            UiBuilder::form('link-form', 'pos.link', [['name' => 'ref', 'type' => 'text', 'label' => 'Ref']]),
-            UiBuilder::entityPicker('patient_ref', 'patient', 'Find POS Patient', ['auto_suggest' => true]),
-            UiBuilder::navigationLink('pharmacy.webhooks.hub', 'Open Webhooks Hub'),
-            UiBuilder::text('Plain text note', 'muted'),
-            UiBuilder::divider(),
-            UiBuilder::emptyState('No alerts'),
+            UiBuilder::form('link-form', 'pos.link', [['name' => 'ref', 'widget' => 'text', 'label' => 'Ref']]),
+            UiBuilder::entityPicker('patient_ref', 'patient', 'Find POS Patient', ['auto_suggest' => true, 'min_chars' => 2]),
+            UiBuilder::navigationLink('webhooks.index', 'Open Webhooks Hub'),
+            UiBuilder::navigationLink('package_documentation', 'Setup Guide', anchor: '#webhooks'),
+            UiBuilder::text('Plain text note', 'neutral', 'sm', 'medium'),
+            UiBuilder::divider('Details'),
+            UiBuilder::emptyState('No alerts', 'All orders synced cleanly.'),
         ]),
     ], 2))
     ->add(UiBuilder::tabs([
         [
-            'key' => 'subs',
+            'id' => 'subs',
             'label' => 'Subscriptions',
+            'badge' => UiBuilder::inlineBadge('1', 'info'),
             'children' => [
                 UiBuilder::dataTable(
                     [['key' => 'topic', 'label' => 'Topic']],
-                    [['id' => '1', 'topic' => 'order.shipped']],
-                    ['bulk_actions' => [['action_key' => 'pos.disable', 'label' => 'Disable', 'mode' => 'async', 'max_items' => 25]]],
+                    [['id' => '1', 'cells' => ['topic' => 'order.shipped']]],
+                    ['bulk_actions' => [['action_key' => 'pos.disable', 'label' => 'Disable', 'mode' => 'async', 'max_batch_size' => 25]]],
                 ),
             ],
         ],
-    ]))
+    ], defaultTab: 'subs'))
     ->blocks();
 $check(count($tree) === 3, 'ui_builder_all_15_primitives_valid');
+// Verify exact host closed keys emitted by UiBuilder
+$cardBlock = $tree[1]['children'][0];
+$stackBlock = $tree[1]['children'][1];
+$tabsBlock = $tree[2];
+$tableBlock = $tabsBlock['tabs'][0]['children'][0];
+$docActionBlock = $cardBlock['footer_actions'][0]['actions'][1];
+$check(! isset($cardBlock['badge']['type']) && ($cardBlock['badge']['label'] ?? null) === 'Active', 'ui_inline_badge_strips_type');
+$check(! isset($cardBlock['children'][0]['items'][0]['badge']['type']), 'ui_kv_inline_badge_strips_type');
+$check(($docActionBlock['operation'] ?? null) === 'upload_pdf' && ($docActionBlock['action_key'] ?? null) === 'pos.upload_rx' && ! isset($docActionBlock['kind']), 'ui_document_action_host_keys');
+$check(($tableBlock['bulk_actions'][0]['max_batch_size'] ?? null) === 25 && ! isset($tableBlock['bulk_actions'][0]['max_items']), 'ui_table_bulk_max_batch_size');
+$check(($tabsBlock['tabs'][0]['id'] ?? null) === 'subs' && ($tabsBlock['default_tab'] ?? null) === 'subs' && ! isset($tabsBlock['tabs'][0]['key']), 'ui_tabs_id_and_default_tab');
+$check(($stackBlock['children'][3]['anchor'] ?? null) === '#webhooks' && ! isset($stackBlock['children'][3]['params']), 'ui_nav_top_level_anchor');
+$check(($stackBlock['children'][4]['tone'] ?? null) === 'neutral' && ($stackBlock['children'][4]['size'] ?? null) === 'sm' && ($stackBlock['children'][4]['weight'] ?? null) === 'medium' && ! isset($stackBlock['children'][4]['variant']), 'ui_text_tone_size_weight');
+$check(($stackBlock['children'][6]['body'] ?? null) === 'All orders synced cleanly.' && ! isset($stackBlock['children'][6]['description']), 'ui_empty_state_body');
+
+$senderPayload = UiBuilder::senderFulfillment('shipped', true, true, false, 'UPS', '2026-12-19');
+$check($senderPayload === ['milestone_code' => 'shipped', 'tracking_present' => true, 'shipped' => true, 'delivered' => false, 'carrier' => 'UPS', 'date' => '2026-12-19'], 'ui_sender_fulfillment_strict_allowlist');
 
 $reject(static fn () => UiBuilder::badge('<script>alert(1)</script>'), 'ui_rejects_html_tags');
 $reject(static fn () => UiBuilder::text("Spoof\u{202E}Text"), 'ui_rejects_bidi_chars');
 $reject(static fn () => UiBuilder::dataTable([['key' => 'a', 'label' => 'A']], [], ['bulk_actions' => [['action_key' => 'pos.x', 'label' => 'X', 'mode' => 'sync']]]), 'ui_bulk_action_sync_rejected');
-$reject(static fn () => UiBuilder::dataTable([['key' => 'a', 'label' => 'A']], [], ['bulk_actions' => [['action_key' => 'pos.x', 'label' => 'X', 'mode' => 'async', 'max_items' => 51]]]), 'ui_bulk_action_over_50_rejected');
+$reject(static fn () => UiBuilder::dataTable([['key' => 'a', 'label' => 'A']], [], ['bulk_actions' => [['action_key' => 'pos.x', 'label' => 'X', 'mode' => 'async', 'max_batch_size' => 51]]]), 'ui_bulk_action_over_50_rejected');
 $reject(static fn () => UiBuilder::navigationLink('https://evil.example', 'Evil'), 'ui_external_navigation_rejected');
-$reject(static fn () => UiBuilder::documentAction('upload_pdf', 'Too Big', ['max_bytes' => 8388609]), 'ui_document_over_8mib_rejected');
+$reject(static fn () => UiBuilder::navigationLink('orders.show', 'Order', anchor: '#bad-non-doc'), 'ui_anchor_on_non_doc_rejected');
+$reject(static fn () => UiBuilder::documentAction('upload_pdf', 'pos.upload', 'Too Big', ['max_bytes' => 8388609]), 'ui_document_over_8mib_rejected');
+$reject(static fn () => UiBuilder::entityPicker('patient_ref', 'patient', 'Find', ['selected_label' => 'Forbidden']), 'ui_entity_picker_unsupported_option_rejected');
+$reject(static fn () => UiBuilder::senderFulfillment('Shipped With Spaces', true, true, false), 'ui_sender_fulfillment_prose_rejected');
 $deep = UiBuilder::stack([UiBuilder::stack([UiBuilder::stack([UiBuilder::stack([UiBuilder::stack([UiBuilder::stack([UiBuilder::text('depth 7')])])])])])]);
 $reject(static fn () => UiBuilder::validateTree([$deep]), 'ui_depth_over_6_rejected');
 

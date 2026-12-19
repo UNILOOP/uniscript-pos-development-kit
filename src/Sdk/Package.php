@@ -305,14 +305,24 @@ final class Package
                     continue;
                 }
                 $slotOut = $handler($event, $host, $slot);
-                $blocks = self::extractBlocks($slotOut, $slot);
-                UiBuilder::validateTree($blocks);
-                $rendered[$slot] = $blocks;
+                $slotPayload = self::extractSlotPayload($slotOut, $slot);
+                if ($slot === 'sender.order.fulfillment') {
+                    UiBuilder::validateSenderFulfillment($slotPayload);
+                } else {
+                    UiBuilder::validateTree($slotPayload);
+                }
+                $rendered[$slot] = $slotPayload;
             }
             if ($rendered !== []) {
-                $outcome = count($requestedSlots) === 1 && $event->slot() !== null && ! array_key_exists('slots', $event->invocation()->envelope) && ! array_key_exists('slots', $event->input())
-                    ? new UiBlocks(blocks: $rendered[$requestedSlots[0]])
-                    : UiBlocks::forSlots($rendered);
+                $singleMode = count($requestedSlots) === 1 && $event->slot() !== null && ! array_key_exists('slots', $event->invocation()->envelope) && ! array_key_exists('slots', $event->input());
+                if ($singleMode) {
+                    $onlySlot = $requestedSlots[0];
+                    $outcome = $onlySlot === 'sender.order.fulfillment'
+                        ? UiBlocks::structured($rendered[$onlySlot])
+                        : new UiBlocks(blocks: $rendered[$onlySlot]);
+                } else {
+                    $outcome = UiBlocks::forSlots($rendered);
+                }
 
                 return $this->finalizeResult('ui.render', $outcome, $host);
             }
@@ -326,9 +336,15 @@ final class Package
             $returned = new UiBlocks(blocks: $returned->blocks());
         } elseif ($returned instanceof UiBlocks) {
             if ($returned->slots !== []) {
-                foreach ($returned->slots as $slotBlocks) {
-                    UiBuilder::validateTree($slotBlocks);
+                foreach ($returned->slots as $slotName => $slotPayload) {
+                    if ($slotName === 'sender.order.fulfillment') {
+                        UiBuilder::validateSenderFulfillment($slotPayload);
+                    } else {
+                        UiBuilder::validateTree($slotPayload);
+                    }
                 }
+            } elseif ($returned->structuredPayload !== null) {
+                UiBuilder::validateSenderFulfillment($returned->structuredPayload);
             } else {
                 UiBuilder::validateTree($returned->blocks);
             }
@@ -448,9 +464,24 @@ final class Package
         return $best;
     }
 
-    /** @return list<array<string, mixed>> */
-    private static function extractBlocks(mixed $value, string $slot): array
+    /** @return array<int|string, mixed> */
+    private static function extractSlotPayload(mixed $value, string $slot): array
     {
+        if ($slot === 'sender.order.fulfillment') {
+            if ($value instanceof UiBlocks) {
+                if (isset($value->slots[$slot]) && is_array($value->slots[$slot])) {
+                    return $value->slots[$slot];
+                }
+                if ($value->structuredPayload !== null) {
+                    return $value->structuredPayload;
+                }
+            }
+            if (is_array($value) && ($value === [] || ! array_is_list($value))) {
+                return $value;
+            }
+
+            throw new InvalidArgumentException('ui_sender_fulfillment_structured_object_required');
+        }
         if ($value instanceof UiBuilder) {
             return $value->blocks();
         }

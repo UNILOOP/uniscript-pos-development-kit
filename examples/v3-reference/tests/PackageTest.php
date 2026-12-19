@@ -155,12 +155,24 @@ $entityHost->dispatch('entity.create', ['entity_kind' => 'patient', 'entity_hand
     ->assertOutcomeEmitted('entity.linked', static fn (array $p): bool => $p['external_reference'] === 'PAT-888');
 $assertions += 2;
 
-// 9. Tier 1 declarative UI blocks (single & batched multi-slot render!)
+// 9. Tier 1 declarative UI blocks (single & batched multi-slot render, plus strict structured allowlist for sender.order.fulfillment!)
 $uiHost = $baseHost();
-$batchedUi = $uiHost->dispatch('ui.render', ['context' => ['external_order_reference' => 'ORD-9001', 'milestone' => 'completed']], [
+$batchedUi = $uiHost->dispatch('ui.render', ['context' => ['external_order_reference' => 'ORD-9001', 'milestone' => 'completed', 'carrier' => 'UPS', 'date' => '2026-12-19']], [
     'slots' => ['connection.setup.banner', 'patients.show.pos_mapping', 'orders.detail.fulfillment', 'sender.order.fulfillment'],
 ]);
-$batchedUi->assertSucceeded()->assertOutcomeEmitted('ui.blocks', static fn (array $p): bool => isset($p['slots']['connection.setup.banner'], $p['slots']['patients.show.pos_mapping'], $p['slots']['orders.detail.fulfillment'], $p['slots']['sender.order.fulfillment']));
+$batchedUi->assertSucceeded()->assertOutcomeEmitted('ui.blocks', static function (array $p): bool {
+    $sender = $p['slots']['sender.order.fulfillment'] ?? null;
+
+    return isset($p['slots']['connection.setup.banner'], $p['slots']['patients.show.pos_mapping'], $p['slots']['orders.detail.fulfillment'])
+        && is_array($sender)
+        && ($sender['milestone_code'] ?? null) === 'completed'
+        && ($sender['tracking_present'] ?? null) === true
+        && ($sender['shipped'] ?? null) === true
+        && ($sender['delivered'] ?? null) === true
+        && ($sender['carrier'] ?? null) === 'UPS'
+        && ($sender['date'] ?? null) === '2026-12-19'
+        && ! isset($sender['type']);
+});
 $assertions++;
 
 // 10. Custom action `reference.refresh_status`

@@ -90,7 +90,7 @@ final class ConfigurationSchema
                 }
             }
             if ($allowUiHints && property_exists($field, 'x_ui')) {
-                self::assertFieldUiHints($field->x_ui);
+                self::assertFieldUiHints($field->x_ui, $credentials);
             }
         }
         foreach ($schema->required as $name) {
@@ -118,7 +118,7 @@ final class ConfigurationSchema
         }
     }
 
-    public static function assertFieldUiHints(mixed $hints): void
+    public static function assertFieldUiHints(mixed $hints, bool $isCredentialField = false): void
     {
         if (! $hints instanceof stdClass) {
             throw new InvalidArgumentException('configuration_x_ui_invalid');
@@ -130,8 +130,17 @@ final class ConfigurationSchema
         if (array_key_exists('group', $vars) && ! self::isSafeText($vars['group'], 80)) {
             throw new InvalidArgumentException('configuration_x_ui_group');
         }
-        if (array_key_exists('field_order', $vars) && (! is_int($vars['field_order']) || $vars['field_order'] < 0 || $vars['field_order'] > 1000)) {
-            throw new InvalidArgumentException('configuration_x_ui_field_order');
+        if (array_key_exists('field_order', $vars)) {
+            if (! is_array($vars['field_order']) || ! array_is_list($vars['field_order']) || count($vars['field_order']) > 50) {
+                throw new InvalidArgumentException('configuration_x_ui_field_order');
+            }
+            $seen = [];
+            foreach ($vars['field_order'] as $fieldName) {
+                if (! is_string($fieldName) || preg_match('/\A[a-z][a-z0-9_]{0,63}\z/D', $fieldName) !== 1 || in_array($fieldName, $seen, true)) {
+                    throw new InvalidArgumentException('configuration_x_ui_field_order');
+                }
+                $seen[] = $fieldName;
+            }
         }
         if (array_key_exists('widget', $vars) && (! is_string($vars['widget']) || ! in_array($vars['widget'], self::UI_WIDGETS, true))) {
             throw new InvalidArgumentException('configuration_x_ui_widget');
@@ -146,7 +155,7 @@ final class ConfigurationSchema
                 }
             }
         }
-        if (array_key_exists('placeholder', $vars) && ! self::isSafeText($vars['placeholder'], 160)) {
+        if (array_key_exists('placeholder', $vars) && ! self::isSafeText($vars['placeholder'], 120)) {
             throw new InvalidArgumentException('configuration_x_ui_placeholder');
         }
         if (array_key_exists('help_text', $vars) && ! self::isSafeText($vars['help_text'], 500, true)) {
@@ -156,6 +165,9 @@ final class ConfigurationSchema
             if (array_key_exists($flag, $vars) && ! is_bool($vars[$flag])) {
                 throw new InvalidArgumentException('configuration_x_ui_flag');
             }
+        }
+        if ($isCredentialField && ($vars['copyable'] ?? false) === true) {
+            throw new InvalidArgumentException('configuration_x_ui_credential_copyable');
         }
         if (array_key_exists('visible_when', $vars)) {
             $rule = $vars['visible_when'];
@@ -223,21 +235,26 @@ final class ConfigurationSchema
 
     public static function assertNotices(mixed $notices): void
     {
-        if (! is_array($notices) || ! array_is_list($notices) || count($notices) > 16) {
+        if (! is_array($notices) || ! array_is_list($notices) || count($notices) > 20) {
             throw new InvalidArgumentException('configuration_notices_invalid');
         }
+        $seenIds = [];
         foreach ($notices as $notice) {
             if (! $notice instanceof stdClass) {
                 throw new InvalidArgumentException('configuration_notices_invalid');
             }
             $vars = get_object_vars($notice);
-            if (array_diff(array_keys($vars), ['tone', 'title', 'body', 'anchor', 'slot']) !== []
-                || ! in_array($vars['tone'] ?? 'info', ['info', 'success', 'warning', 'danger'], true)
+            if (array_diff(array_keys($vars), ['id', 'tone', 'title', 'body', 'anchor', 'slot']) !== []
+                || (array_key_exists('id', $vars) && (! is_string($vars['id']) || preg_match('/\A[a-z][a-z0-9._-]{0,99}\z/D', $vars['id']) !== 1 || in_array($vars['id'], $seenIds, true)))
+                || ! in_array($vars['tone'] ?? null, ['info', 'success', 'warning', 'danger'], true)
                 || ! self::isSafeText($vars['title'] ?? null, 120)
                 || ! self::isSafeText($vars['body'] ?? null, 1000, true)
                 || (array_key_exists('anchor', $vars) && (! is_string($vars['anchor']) || preg_match('/\A#[A-Za-z0-9._-]{1,120}\z/D', $vars['anchor']) !== 1))
-                || (array_key_exists('slot', $vars) && (! is_string($vars['slot']) || ! in_array($vars['slot'], StaticUi::TIER1_CANONICAL_SLOTS, true)))) {
+                || (array_key_exists('slot', $vars) && (! is_string($vars['slot']) || $vars['slot'] === 'sender.order.fulfillment' || ! in_array($vars['slot'], StaticUi::TIER1_CANONICAL_SLOTS, true)))) {
                 throw new InvalidArgumentException('configuration_notices_invalid');
+            }
+            if (array_key_exists('id', $vars)) {
+                $seenIds[] = $vars['id'];
             }
         }
     }
@@ -248,14 +265,15 @@ final class ConfigurationSchema
             throw new InvalidArgumentException('configuration_error_guidance_invalid');
         }
         foreach (get_object_vars($guidance) as $reasonCode => $entry) {
-            if (! is_string($reasonCode) || preg_match('/\A[a-z][a-z0-9_.]{1,99}\z/D', $reasonCode) !== 1 || ! $entry instanceof stdClass) {
+            if (! is_string($reasonCode) || preg_match('/\A[a-z][a-z0-9._-]{0,99}\z/D', $reasonCode) !== 1 || ! $entry instanceof stdClass) {
                 throw new InvalidArgumentException('configuration_error_guidance_invalid');
             }
             $vars = get_object_vars($entry);
-            if (array_diff(array_keys($vars), ['title', 'guidance', 'suggested_action']) !== []
+            if (array_diff(array_keys($vars), ['title', 'guidance', 'suggested_action', 'anchor']) !== []
                 || ! self::isSafeText($vars['title'] ?? null, 120)
                 || ! self::isSafeText($vars['guidance'] ?? null, 1000, true)
-                || (array_key_exists('suggested_action', $vars) && ! self::isSafeText($vars['suggested_action'], 120))) {
+                || (array_key_exists('suggested_action', $vars) && $vars['suggested_action'] !== null && (! is_string($vars['suggested_action']) || preg_match('/\A[a-z][a-z0-9._-]{0,99}\z/D', $vars['suggested_action']) !== 1))
+                || (array_key_exists('anchor', $vars) && $vars['anchor'] !== null && (! is_string($vars['anchor']) || preg_match('/\A#[A-Za-z0-9._-]{1,120}\z/D', $vars['anchor']) !== 1))) {
                 throw new InvalidArgumentException('configuration_error_guidance_invalid');
             }
         }

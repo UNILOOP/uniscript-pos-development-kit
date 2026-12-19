@@ -91,8 +91,9 @@ try {
     $desc = $platform->invoke($v2Base);
     $check($desc->protocolVersion === '2' && $desc->kind === 'success' && ($desc->data['package_id'] ?? null) === 'uniscript/v3-reference-pos', 'v3_docker_invoke_describe');
 
-    $uiRes = $platform->invoke([...$v2Base, 'invocation_id' => 'docker-v2-inv-2', 'event' => 'ui.render', 'operation' => 'ui.render', 'slots' => ['connection.setup.banner', 'sender.order.fulfillment'], 'input' => ['context' => ['milestone' => 'completed']]]);
-    $check($uiRes->protocolVersion === '2' && $uiRes->kind === 'success' && isset($uiRes->outcomes[0]['payload']['slots']['connection.setup.banner'], $uiRes->outcomes[0]['payload']['slots']['sender.order.fulfillment']), 'v3_docker_invoke_batched_ui_render');
+    $uiRes = $platform->invoke([...$v2Base, 'invocation_id' => 'docker-v2-inv-2', 'event' => 'ui.render', 'operation' => 'ui.render', 'slots' => ['connection.setup.banner', 'sender.order.fulfillment'], 'input' => ['context' => ['milestone' => 'completed', 'carrier' => 'UPS']]]);
+    $senderSlot = $uiRes->outcomes[0]['payload']['slots']['sender.order.fulfillment'] ?? null;
+    $check($uiRes->protocolVersion === '2' && $uiRes->kind === 'success' && isset($uiRes->outcomes[0]['payload']['slots']['connection.setup.banner']) && ($senderSlot['milestone_code'] ?? null) === 'completed' && ($senderSlot['delivered'] ?? null) === true && ! isset($senderSlot['type']), 'v3_docker_invoke_batched_ui_render');
 
     $uncertified = $platform->invoke([...$v2Base, 'invocation_id' => 'docker-v2-inv-3', 'event' => 'pricing.quote', 'operation' => 'pricing.quote']);
     $check($uncertified->protocolVersion === '2' && $uncertified->kind === 'unsupported_operation', 'v3_docker_uncertified_event_blocked');

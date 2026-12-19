@@ -349,68 +349,109 @@ final class Manifest
         }
     }
 
+    public const array V3_DISALLOWED_WILDCARD_BASES = [
+        'co.uk', 'org.uk', 'net.uk', 'gov.uk', 'ac.uk',
+        'com.au', 'net.au', 'org.au', 'gov.au',
+        'co.nz', 'com.br', 'co.jp', 'co.in', 'com.mx',
+        'com.sg', 'com.hk', 'co.za', 'com.cn', 'com.kr',
+    ];
+
+    public const array V3_DISALLOWED_TLDS = [
+        'local', 'localhost', 'internal', 'arpa', 'home', 'lan',
+    ];
+
     private static function validateV3Egress(mixed $object, mixed $egress): void
     {
         if (! $object instanceof stdClass || ! is_array($egress)) {
             throw new InvalidArgumentException('manifest_egress');
         }
-        $allowedKeys = ['local', 'sandbox', 'dev', 'production', 'allow_connection_configured_origin'];
+        $allowedKeys = ['sandbox', 'production', 'allow_connection_configured_origin', 'config_base_url_field'];
         if (array_diff(array_keys($egress), $allowedKeys) !== []) {
             throw new InvalidArgumentException('manifest_egress');
         }
-        if (array_key_exists('allow_connection_configured_origin', $egress) && ! is_bool($egress['allow_connection_configured_origin'])) {
-            throw new InvalidArgumentException('manifest_egress');
+        $allowConfigured = false;
+        if (array_key_exists('allow_connection_configured_origin', $egress)) {
+            if (! is_bool($egress['allow_connection_configured_origin'])) {
+                throw new InvalidArgumentException('manifest_egress');
+            }
+            $allowConfigured = $egress['allow_connection_configured_origin'];
         }
-        foreach (['local', 'sandbox', 'dev', 'production'] as $env) {
+        if (array_key_exists('config_base_url_field', $egress) && $egress['config_base_url_field'] !== null) {
+            $field = $egress['config_base_url_field'];
+            if (! is_string($field) || preg_match('/\A[a-z][a-z0-9_]{0,63}\z/D', $field) !== 1 || ! $allowConfigured) {
+                throw new InvalidArgumentException('manifest_egress_config_field');
+            }
+        }
+        foreach (['sandbox', 'production'] as $env) {
             if (! array_key_exists($env, $egress)) {
                 continue;
             }
-            $entry = $egress[$env];
-            if (! is_array($entry)) {
-                throw new InvalidArgumentException('manifest_egress');
+            $origins = $egress[$env];
+            if (! is_array($origins) || ! array_is_list($origins) || count($origins) > 25) {
+                throw new InvalidArgumentException('manifest_egress_origins');
             }
-            if (array_is_list($entry)) {
-                $hosts = $entry;
-            } else {
-                if (array_diff(array_keys($entry), ['hosts', 'allow_connection_configured_origin']) !== []) {
-                    throw new InvalidArgumentException('manifest_egress');
+            $seen = [];
+            foreach ($origins as $origin) {
+                $canonical = self::assertEgressOriginPattern($origin);
+                if (in_array($canonical, $seen, true)) {
+                    throw new InvalidArgumentException('manifest_egress_duplicate');
                 }
-                if (array_key_exists('allow_connection_configured_origin', $entry) && ! is_bool($entry['allow_connection_configured_origin'])) {
-                    throw new InvalidArgumentException('manifest_egress');
-                }
-                $hosts = $entry['hosts'] ?? [];
-            }
-            if (! self::list($hosts, 32)) {
-                throw new InvalidArgumentException('manifest_egress_hosts');
-            }
-            foreach ($hosts as $host) {
-                self::assertEgressHostPattern($host);
+                $seen[] = $canonical;
             }
         }
     }
 
-    public static function assertEgressHostPattern(mixed $host): void
+    /** Validate an HTTPS origin or https://*.domain.tld wildcard pattern matching host PackageEgressPolicy. */
+    public static function assertEgressOriginPattern(mixed $origin): string
     {
-        if (! is_string($host) || strlen($host) < 4 || strlen($host) > 253 || $host !== strtolower($host)) {
-            throw new InvalidArgumentException('manifest_egress_host_invalid');
+        if (! is_string($origin) || $origin === '' || strlen($origin) > 255 || preg_match('/[\x00-\x1f\x7f\s\\\\@#?]/', $origin) === 1) {
+            throw new InvalidArgumentException('manifest_egress_origin_invalid');
         }
-        if (str_contains($host, '://') || str_contains($host, '/') || str_contains($host, ':') || str_contains($host, ' ')) {
-            throw new InvalidArgumentException('manifest_egress_host_invalid');
+        if (preg_match('/\Ahttps:\/\/([A-Za-z0-9.*-]+)(?::([1-9][0-9]{0,4}))?\z/D', $origin, $matches) !== 1) {
+            throw new InvalidArgumentException('manifest_egress_origin_invalid');
         }
-        $checkHost = str_starts_with($host, '*.') ? substr($host, 2) : $host;
-        if (filter_var($checkHost, FILTER_VALIDATE_IP) !== false) {
-            throw new InvalidArgumentException('manifest_egress_host_invalid');
+        $rawHost = strtolower($matches[1]);
+        $port = isset($matches[2]) ? (int) $matches[2] : 443;
+        if ($port < 1 || $port > 65535) {
+            throw new InvalidArgumentException('manifest_egress_origin_invalid');
         }
-        if (in_array($checkHost, ['localhost', 'local', 'internal'], true)
-            || str_ends_with($checkHost, '.localhost')
-            || str_ends_with($checkHost, '.local')
-            || str_ends_with($checkHost, '.internal')
-            || str_ends_with($checkHost, '.home.arpa')) {
-            throw new InvalidArgumentException('manifest_egress_host_invalid');
+        if (str_starts_with($rawHost, '*.')) {
+            $baseDomain = substr($rawHost, 2);
+            if (str_contains($baseDomain, '*') || in_array($baseDomain, self::V3_DISALLOWED_WILDCARD_BASES, true)) {
+                throw new InvalidArgumentException('manifest_egress_origin_invalid');
+            }
+            self::assertValidPublicDomain($baseDomain);
+
+            return 'https://*.'.$baseDomain.($port !== 443 ? ':'.$port : '');
         }
-        // Require at least two labels (e.g. api.example.com or *.example.com) to prevent *.com wildcards.
-        if (preg_match('/\A(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}\z/D', $checkHost) !== 1) {
-            throw new InvalidArgumentException('manifest_egress_host_invalid');
+        if (str_contains($rawHost, '*')) {
+            throw new InvalidArgumentException('manifest_egress_origin_invalid');
+        }
+        self::assertValidPublicDomain($rawHost);
+
+        return 'https://'.$rawHost.($port !== 443 ? ':'.$port : '');
+    }
+
+    private static function assertValidPublicDomain(string $domain): void
+    {
+        if ($domain === '' || strlen($domain) > 253 || str_starts_with($domain, '.') || str_ends_with($domain, '.')) {
+            throw new InvalidArgumentException('manifest_egress_origin_invalid');
+        }
+        if (filter_var($domain, FILTER_VALIDATE_IP) !== false) {
+            throw new InvalidArgumentException('manifest_egress_origin_invalid');
+        }
+        $labels = explode('.', $domain);
+        if (count($labels) < 2) {
+            throw new InvalidArgumentException('manifest_egress_origin_invalid');
+        }
+        foreach ($labels as $label) {
+            if (preg_match('/\A[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\z/D', $label) !== 1) {
+                throw new InvalidArgumentException('manifest_egress_origin_invalid');
+            }
+        }
+        $tld = $labels[count($labels) - 1];
+        if (preg_match('/\A[0-9]+\z/D', $tld) === 1 || in_array($tld, self::V3_DISALLOWED_TLDS, true)) {
+            throw new InvalidArgumentException('manifest_egress_origin_invalid');
         }
     }
 

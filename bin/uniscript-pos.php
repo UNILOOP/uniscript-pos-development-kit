@@ -261,13 +261,20 @@ function cliPack(array $args, string $kitRoot, bool $jsonMode): int
  */
 function buildReviewSummary(array $manifest, array $packInfo, string $outputPath): array
 {
-    $egressHosts = [];
-    foreach (['sandbox', 'production', 'dev', 'local'] as $env) {
-        $entry = $manifest['egress'][$env] ?? null;
-        $hosts = is_array($entry) ? (array_is_list($entry) ? $entry : ($entry['hosts'] ?? [])) : [];
-        foreach ($hosts as $h) {
-            $egressHosts[] = $env.':'.$h;
+    $egressOrigins = [];
+    foreach (['sandbox', 'production'] as $env) {
+        $origins = $manifest['egress'][$env] ?? [];
+        if (is_array($origins)) {
+            foreach ($origins as $origin) {
+                if (is_string($origin)) {
+                    $egressOrigins[] = $env.':'.$origin;
+                }
+            }
         }
+    }
+    if (($manifest['egress']['allow_connection_configured_origin'] ?? false) === true) {
+        $field = $manifest['egress']['config_base_url_field'] ?? 'base_url';
+        $egressOrigins[] = 'connection_configured_origin('.$field.')';
     }
     $webhooks = [];
     foreach ($manifest['webhooks'] ?? [] as $wh) {
@@ -290,7 +297,7 @@ function buildReviewSummary(array $manifest, array $packInfo, string $outputPath
         'file_count' => $packInfo['file_count'],
         'files' => $packInfo['files'] ?? [],
         'events' => $manifest['events'] ?? array_column($manifest['operations'] ?? [], 'key'),
-        'egress_hosts' => $egressHosts,
+        'egress_hosts' => $egressOrigins,
         'webhooks' => $webhooks,
         'entities' => $entities,
         'phi_entity_badge' => isset($manifest['entities']['patient']),
