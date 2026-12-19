@@ -72,12 +72,14 @@ final class DevelopmentRuntime
     public function runScenarios(array $deployment): array
     {
         $deployment = $this->prepared($deployment);
-        $profile = DeveloperTools::localProfile($deployment['package_root'], $deployment['manifest'], $deployment['source_sha256'])
+        $v3 = Manifest::isV3($deployment['manifest']);
+        $profile = $v3 ? null : DeveloperTools::localProfile($deployment['package_root'], $deployment['manifest'], $deployment['source_sha256'])
             ?? throw new InvalidArgumentException('package_scenarios_missing');
         $platform = new Platform($this->state.'/platform');
         $job = $platform->enqueue('certifications', [
             'execution_uuid' => $deployment['execution_revision'], 'build_id' => $deployment['build_id'],
-            'source_sha256' => $deployment['source_sha256'], 'digests' => $deployment['digests'], 'reviewed_profile' => $profile,
+            'source_sha256' => $deployment['source_sha256'], 'digests' => $deployment['digests'],
+            ...($v3 ? [] : ['reviewed_profile' => $profile]),
         ]);
         $platform->work();
         $result = $platform->read('certifications', $job['id']);
@@ -85,7 +87,8 @@ final class DevelopmentRuntime
             throw new RuntimeException('simulation_failed:'.($result['_diagnostic'] ?? $result['reason_code'] ?? 'unknown'));
         }
 
-        return ['status' => 'passed', 'simulated' => true, 'certified' => false, 'scenario_counts' => $deployment['scenario_counts']];
+        return ['status' => 'passed', 'simulated' => true, 'certified' => false, 'scenario_counts' => $deployment['scenario_counts'],
+            ...($v3 ? ['smoke_checks' => $result['certification_summary']['checks']] : [])];
     }
 
     private function prepared(array $deployment): array

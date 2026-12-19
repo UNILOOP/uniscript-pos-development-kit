@@ -10,6 +10,25 @@ final class PayloadLimits
     /** @var array<string, array<string, int>> */
     private static array $declared = [];
 
+    public static function declareV3(string $packageId, array $limits): void
+    {
+        if ($limits === []) {
+            unset(self::$declared[$packageId]);
+
+            return;
+        }
+        $profile = [];
+        foreach ($limits as $key => $bytes) {
+            $field = match ($key) {
+                'max_envelope_bytes' => 'invocation_bytes',
+                'max_response_bytes' => 'response_bytes',
+                default => throw new \InvalidArgumentException('manifest_limits'),
+            };
+            $profile[$field] = $bytes;
+        }
+        self::declare($packageId, $profile);
+    }
+
     /** Record the `definitions.limits` of a package's host-requirements.json; invalid declarations are rejected. */
     public static function declare(string $packageId, mixed $limits): void
     {
@@ -33,6 +52,11 @@ final class PayloadLimits
     public static function serviceRequestForPackage(string $packageId): int
     {
         return self::size($packageId, 'service_request_bytes');
+    }
+
+    public static function responseForPackage(string $packageId): int
+    {
+        return self::size($packageId, 'response_bytes');
     }
 
     private static function size(string $packageId, string $field): int

@@ -1,6 +1,7 @@
 <?php
 
 declare(strict_types=1);
+use UniScript\Integration\Manifest;
 use UniScript\Integration\PayloadLimits;
 use UniScript\Integration\Result;
 
@@ -34,13 +35,14 @@ if (strlen($input) > 12582912) {
 }
 $decoded = json_decode($input, true);
 $protocolVersion = is_array($decoded) && ($decoded['protocol_version'] ?? null) === '2' ? '2' : '1';
-$limit = PayloadLimits::forPackage($decoded['package_id'] ?? '');
-if (strlen($input) > $limit) {
+$manifest = Manifest::read('/package');
+if (strlen($input) > PayloadLimits::forPackage($manifest['package_id'])) {
     http_response_code(413);
     echo '{"error":"input_too_large"}';
 
     return;
 }
+$limit = PayloadLimits::responseForPackage($manifest['package_id']);
 $deadline = isset($decoded['deadline']) && is_string($decoded['deadline']) ? strtotime($decoded['deadline']) : false;
 if ($deadline === false || $deadline <= time()) {
     http_response_code(422);

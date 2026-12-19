@@ -9,11 +9,16 @@ use UniScript\PosSdk\Package;
 
 final class Runtime
 {
-    public function __construct(private readonly string $packageRoot, private readonly string $executionRevision) {}
+    private readonly array $manifest;
+
+    public function __construct(private readonly string $packageRoot, private readonly string $executionRevision)
+    {
+        $this->manifest = Manifest::read($packageRoot);
+    }
 
     public function invoke(Invocation $invocation, Services $services): Result
     {
-        $manifest = Manifest::read($this->packageRoot);
+        $manifest = $this->manifest;
         if ($manifest['package_id'] !== $invocation->envelope['package_id'] || ! hash_equals($this->executionRevision, $invocation->envelope['execution_revision'])) {
             throw new RuntimeException('runtime_binding_mismatch');
         }

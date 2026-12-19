@@ -263,11 +263,16 @@ function packagesPage() {
         await request('/api/upload', data, true); await refresh(); notify('Package ZIP inspected, built and loaded.');
     }, 'secondary'));
     load.append(upload);
-    if (!state.packages.length) return empty(main, 'No packages loaded', 'The generic reference package covers setup, product mapping, orders, managed services and all four embedded views. Select examples/reference to get started.');
+    if (!state.packages.length) return empty(main, 'No packages loaded', 'Start with examples/v3-reference for the current event protocol or examples/reference for a legacy connection.');
     const list = card('Loaded versions', 'Development builds are not independent certification or approval. Your exported ZIP still goes through UniScript internal review.');
     table(list, ['Package', 'Version', 'Local build', 'Actions'], state.packages.map((pkg) => {
         const name = element('div', pkg.manifest.display_name); name.append(element('small', pkg.manifest.package_id));
         const controls = element('div', undefined, 'row');
+        if (pkg.manifest.manifest_version === 3) {
+            controls.append(button('Run smoke checks', () => action('package.scenarios', { execution_revision: pkg.execution_revision }, 'Package boot and event checks passed offline.'), 'small'));
+            detailsJson(controls, 'Events and setup', { events: pkg.manifest.events, configuration: pkg.configuration_schema, credentials: pkg.credential_schema, mappings: pkg.resource_schemas });
+            return [name, pkg.manifest.version, badge('Manifest v3', true), controls];
+        }
         const count = Object.values(pkg.scenario_counts ?? {}).reduce((sum, cases) => sum + cases, 0);
         if (count) {
             const reshipments = pkg.scenario_counts['orders.reship'];
@@ -281,10 +286,12 @@ function packagesPage() {
 }
 
 function connectionCreate(packageId) {
-    const pkg = state.packages.find((value) => value.execution_revision === packageId) ?? state.packages[0];
+    const packages = state.packages.filter((value) => value.manifest.manifest_version !== 3);
+    const pkg = packages.find((value) => value.execution_revision === packageId) ?? packages[0];
+    if (!pkg && state.packages.length) return empty(main, 'Test a v3 connection', 'Run php bin/uniscript-pos.php test <package-directory> for synthetic setup and order tests.', button('Open packages', () => { location.hash = 'packages'; }));
     if (!pkg) return empty(main, 'Load a package first', 'A connection uses the configuration and credential schemas in your package.', button('Open packages', () => { location.hash = 'packages'; }));
     const section = card('New POS connection', 'Saved values stay in your private local state. Credentials are host owned and never sent to package views.');
-    const selector = selectField('Integration and version', state.packages.map((value) => [value.execution_revision, `${value.manifest.display_name} · ${value.manifest.version}`]), pkg.execution_revision);
+    const selector = selectField('Integration and version', packages.map((value) => [value.execution_revision, `${value.manifest.display_name} · ${value.manifest.version}`]), pkg.execution_revision);
     selector.input.addEventListener('change', () => { location.hash = `connections?package=${selector.input.value}`; render(); });
     section.append(selector.label, element('hr', undefined, 'divider'), element('h3', 'Connection settings'));
     const defaults = pkg.fixtures.defaults ?? {};
@@ -412,7 +419,7 @@ function webhooks(connection) {
 }
 
 function upgrades(connection) {
-    const candidates = state.packages.filter((value) => value.manifest.package_id === connection.package_id && value.execution_revision !== connection.execution_revision);
+    const candidates = state.packages.filter((value) => value.manifest.manifest_version !== 3 && value.manifest.package_id === connection.package_id && value.execution_revision !== connection.execution_revision);
     if (!candidates.length) return;
     const section = card('Test a package upgrade', 'The active connection keeps serving orders while you prepare the new version. Compatible settings, mappings and sender overrides are retained; health and test evidence must be refreshed.');
     const target = selectField('Upgrade target', candidates.map((value) => [value.execution_revision, `${value.manifest.display_name} ${value.manifest.version}`])); section.append(target.label);
@@ -705,7 +712,7 @@ function diagnosticsPage() {
     if (!state.events.length) return empty(section, 'No activity yet', 'Load a package to start a local workflow.');
     table(section, ['When', 'Event', 'Safe context'], [...state.events].reverse().map((event) => [new Date(event.at).toLocaleString(), human(event.type), element('code', JSON.stringify(event.data))]));
     const operations = card('Declared package operations', 'Only operations declared in the manifest can be invoked. Unsupported operations fail closed.');
-    for (const pkg of state.packages) { operations.append(element('h3', `${pkg.manifest.display_name} ${pkg.manifest.version}`)); detailsJson(operations, 'Operations and capabilities', { operations: pkg.manifest.operations, capabilities: pkg.manifest.capabilities }); }
+    for (const pkg of state.packages) { operations.append(element('h3', `${pkg.manifest.display_name} ${pkg.manifest.version}`)); detailsJson(operations, 'Operations and capabilities', { operations: pkg.manifest.operations ?? pkg.manifest.events, capabilities: pkg.manifest.capabilities }); }
     if (state.connections.length) {
         const connection = state.connections.find((value) => value.uuid === selectedConnection) ?? state.connections[0];
         const runner = card('Package operation console', 'Invoke declared operations with explicit synthetic inputs. Order submission and callback decoding use their dedicated scoped workflows.');
@@ -717,7 +724,8 @@ function diagnosticsPage() {
 
 function guidePage() {
     intro('Build a POS integration', 'The workbench is generic. Packages define their own configuration, credentials, typed mappings, runtime handlers and optional embedded views.');
-    const start = card('A complete local workflow');
+    card('Manifest v3', 'Load examples/v3-reference or your own package, review Events and setup, then run smoke checks. Run php bin/uniscript-pos.php test <package-directory> for your own synthetic cases.');
+    const start = card('Legacy connections');
     const list = element('ol', undefined, 'help-list');
     for (const text of ['Load examples/reference, or place your package under the configured workspace directory and load it.', 'Create a POS connection. Use synthetic fixture credentials or credentials belonging to your local simulator.', 'Run a health check and connection test, then activate the connection.', 'Save a product mapping. Both schema fallback and custom embedded screens use the same revision contract.', 'Optionally save, test and enable a sender credential override.', 'Submit a synthetic order and inspect its immutable package, mapping and credential pins.', 'Create a stable incoming webhook URL. Send Shipped and Delivered fixture callbacks, replay them and compare both audiences.', 'Load a new version and create an upgrade draft. Activate it after fresh checks; verify the old order still uses its original views.', 'Run the kit test/conformance commands, export a deterministic ZIP and report, then submit the artifact for independent UniScript internal review.']) list.append(element('li', text));
     start.append(list);

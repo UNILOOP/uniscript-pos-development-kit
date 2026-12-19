@@ -2,7 +2,11 @@
 
 The workbench is a standalone, vendor-neutral host for developing POS packages. It loads a package's manifest, configuration/credential/resource schemas, runtime handlers and static UI. The same functions exercise the generic reference integration and optional vendor compatibility fixtures. There is no LifeFile branch in the workbench engine.
 
-Start with `./dev-kit up`, then open the loopback URL printed by that command. Use **Packages → examples/reference → Build and load** for the first workflow. Source builds use real isolated Docker package containers. The vendor responses and host business state are synthetic, and the screen identifies that scope throughout.
+Start with `./dev-kit up`, then open the loopback URL printed by that command. Select **Packages → examples/v3-reference → Build and load** or choose your workspace or ZIP. Open **Events and setup** to review schema fields and declared events. **Run smoke checks** tests package startup, configuration validation and event handling in isolated Docker containers. Use `php bin/uniscript-pos.php test workspace/your-package` for trusted package tests and UniScript for pharmacy connections.
+
+## Legacy connections
+
+Use **Packages → examples/reference → Build and load** for the operation-based workflow. Source builds use real isolated Docker package containers. The vendor responses and host business state are synthetic, and the screen identifies that scope throughout.
 
 To check a finished ZIP, choose **Load ZIP** and select the exported file. The **Run scenarios** button shows how many bundled cases the workbench discovered. It runs all cases offline, including [reshipments](orders-and-mapping.md#reshipments), without a connection, companion file or credentials. Even with live sandbox enabled, this action uses only synthetic services. Each loaded build retains its result. Reload the package after editing it to run a fresh build.
 
@@ -67,7 +71,7 @@ Unless stated otherwise, arguments require `connection_id`. Optional `organizati
 
 | Action | Additional arguments | Result and rules |
 | --- | --- | --- |
-| `package.scenarios` | `execution_revision` only | Runs the loaded package's [bundled scenarios](testing-and-submission.md#bundled-scenarios) and returns counts by operation. No connection required. |
+| `package.scenarios` | `execution_revision` only | Runs v3 smoke checks or [bundled scenarios](testing-and-submission.md#bundled-scenarios) for legacy packages. No connection required. |
 | `connection.create` | `execution_revision`, `config`, `credentials`; optional synthetic organization/location IDs | Draft connection; validates both schemas and seals credentials |
 | `connection.save` | `expected_version`, `config`, optional replacement `credentials` | New configuration/credential revision; historical values retained; invalidates health, test and UI sessions |
 | `connection.health` | None | Actual `health.probe` result summary and evidence pinned to current revisions |

@@ -4,7 +4,25 @@ Build a POS integration, exercise its backend and embedded screens locally, and 
 
 The kit contains an SDK, isolated PHP runtime, trusted build tools, generic browser workbench, synthetic fixtures, UI bridge and versioned UniScript contract. Package code runs in a networkless container and requests explicitly scoped host services.
 
-## Quickstart
+## Quickstart for Manifest v3
+
+Use PHP 8.4 with the ZIP extension. From the kit directory, create a package, run its synthetic tests and build one ZIP.
+
+```sh
+php bin/uniscript-pos.php init acme/example-pos workspace/example-pos
+php bin/uniscript-pos.php test workspace/example-pos
+php bin/uniscript-pos.php pack workspace/example-pos example-pos.zip
+```
+
+Declare events, fields, endpoints and permissions in [manifest.json](examples/v3-reference/manifest.json). Implement the handlers in [src/Package.php](examples/v3-reference/src/Package.php). Add synthetic cases in `tests/PackageTest.php` for setup, health, mappings and order handling. The CLI executes your PHP locally, so only run tests from trusted sources.
+
+Use `enum` for a fixed list of choices. A string field can also require a full match with `"pattern": "^STORE-[0-9]{3}$"`. Use anchors, at most 256 bytes and no `~` or control characters. When needed, set `limits.max_envelope_bytes` and `limits.max_response_bytes` independently from 1,024 to 12,582,912 bytes. Both default to 1 MiB.
+
+For order panels and actions, read `context.normalized_status` and `context.external_reference`. UniScript supplies the vendor reference after acceptance on the current route. In an action handler, use `$event->get('context.external_reference')` and reject actions that need a missing reference. Never trust a vendor ID supplied by the form.
+
+Use the [Docker workbench](docs/workbench.md) to inspect a workspace or ZIP and run isolated smoke checks. Upload the ZIP to UniScript for full pharmacy setup and testing.
+
+## Legacy package quickstart
 
 Install Git and Docker with Compose. Docker Desktop or Colima works on macOS; use Docker Engine with the Compose plugin on Linux. Start Docker first.
 

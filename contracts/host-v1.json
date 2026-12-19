@@ -2,7 +2,8 @@
     "contract_version": "1.1.0",
     "manifest_versions": [
         1,
-        2
+        2,
+        3
     ],
     "runtime": {
         "php": "^8.4",

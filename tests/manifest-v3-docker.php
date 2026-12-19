@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 require dirname(__DIR__).'/bootstrap.php';
 
+use UniScript\Integration\PayloadLimits;
 use UniScript\Integration\Platform;
 use UniScript\Integration\Process;
 
@@ -21,7 +22,13 @@ $check = static function (bool $condition, string $label) use (&$assertions): vo
 $archive = $state.'/v3-reference.zip';
 $deployment = null;
 try {
-    Process::run([PHP_BINARY, $root.'/bin/package.php', $root.'/examples/v3-reference', $archive], 30);
+    $example = $root.'/examples/v3-reference';
+    mkdir($state.'/source/src', 0700, true);
+    copy($example.'/src/Package.php', $state.'/source/src/Package.php');
+    $manifest = json_decode(file_get_contents($example.'/manifest.json'), false, 32, JSON_THROW_ON_ERROR);
+    $manifest->limits = ['max_envelope_bytes' => 1200000, 'max_response_bytes' => 4096];
+    file_put_contents($state.'/source/manifest.json', json_encode($manifest, JSON_THROW_ON_ERROR));
+    Process::run([PHP_BINARY, $root.'/bin/package.php', $state.'/source', $archive], 30);
     $execUuid = 'v3-docker-'.bin2hex(random_bytes(8));
     $build = $platform->enqueue('builds', [
         'execution_uuid' => $execUuid,
@@ -88,7 +95,9 @@ try {
         'service_grant' => 'synthetic-grant',
         'config' => ['store_code' => 'STORE-100', 'region' => 'us-east'],
     ];
-    $desc = $platform->invoke($v2Base);
+    PayloadLimits::declareV3($v2Base['package_id'], []);
+    $desc = $platform->invoke([...$v2Base, 'input' => ['payload' => str_repeat('x', 1100000)]]);
+    $check(PayloadLimits::responseForPackage($v2Base['package_id']) === 4096, 'v3_docker_invoke_reloads_release_limits');
     $check($desc->protocolVersion === '2' && $desc->kind === 'success' && ($desc->data['package_id'] ?? null) === 'uniscript/v3-reference-pos', 'v3_docker_invoke_describe');
 
     $uiRes = $platform->invoke([...$v2Base, 'invocation_id' => 'docker-v2-inv-2', 'event' => 'ui.render', 'operation' => 'ui.render', 'slots' => ['connection.setup.banner', 'sender.order.fulfillment'], 'input' => ['context' => ['milestone' => 'completed', 'carrier' => 'UPS']]]);

@@ -7,6 +7,7 @@ namespace UniScript\PosSdk;
 use Closure;
 use InvalidArgumentException;
 use UniScript\Integration\Invocation;
+use UniScript\Integration\PayloadLimits;
 use UniScript\Integration\Result;
 use UniScript\Integration\Runtime;
 use UniScript\Integration\Services;
@@ -384,6 +385,7 @@ final class Package
     private function finalizeResult(string $eventName, mixed $returned, Host $host): Result
     {
         $emitted = $host->emittedOutcomes();
+        $maxBytes = PayloadLimits::responseForPackage($host->packageId());
         if ($returned instanceof Result) {
             $mergedOutcomes = [
                 ...array_map(static fn (Outcome $o): array => $o->toArray(), $emitted),
@@ -397,6 +399,7 @@ final class Package
                 fieldErrors: $returned->fieldErrors,
                 recovery: $returned->recovery,
                 outcomes: $mergedOutcomes,
+                maxBytes: $maxBytes,
             );
         }
         $allOutcomes = $emitted;
@@ -423,7 +426,7 @@ final class Package
 
         $serializedOutcomes = array_map(static fn (Outcome $o): array => $o->toArray(), $allOutcomes);
         if ($allOutcomes === []) {
-            return Result::v2('success', $eventName.'.succeeded', $rawData ?? [], [], [], []);
+            return Result::v2('success', $eventName.'.succeeded', $rawData ?? [], maxBytes: $maxBytes);
         }
 
         $primary = self::selectPrimaryOutcome($allOutcomes);
@@ -436,6 +439,7 @@ final class Package
             fieldErrors: $primary->fieldErrors(),
             recovery: $primary->recovery(),
             outcomes: $serializedOutcomes,
+            maxBytes: $maxBytes,
         );
     }
 

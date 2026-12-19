@@ -74,11 +74,21 @@ try {
     $state = workbenchHttp($origin, '/api/state');
     workbenchCheck($state['status'] === 200, 'Local state endpoint available');
     $json = json_decode($state['body'], true, 32, JSON_THROW_ON_ERROR);
+    $sources = array_column($json['sources'], 'id', 'label');
+    workbenchCheck(isset($sources['examples/v3-reference'], $sources['examples/reference']), 'Both event and operation packages are discoverable');
     $cookie = explode(';', $state['headers']['set-cookie'])[0];
     workbenchCheck(str_contains(strtolower($state['headers']['set-cookie']), 'httponly') && str_contains(strtolower($state['headers']['set-cookie']), 'samesite=strict'), 'Session cookie strict and inaccessible to scripts');
     workbenchCheck(! str_contains($state['body'], 'vault.key') && ! str_contains($state['body'], $directory), 'State response excludes private filesystem paths');
     $headers = ['Cookie: '.$cookie, 'Content-Type: application/json', 'X-CSRF-Token: '.$json['csrf']];
     if (in_array('--docker', $argv, true)) {
+        $built = workbenchHttp($origin, '/api/load', 'POST', $headers, json_encode(['source_id' => $sources['examples/v3-reference']], JSON_THROW_ON_ERROR), 180);
+        $v3 = json_decode($built['body'], true, 32, JSON_THROW_ON_ERROR);
+        workbenchCheck($built['status'] === 200 && isset($v3['configuration_schema']['properties']['store_code']), 'Event package loads with inline configuration');
+        $smoke = workbenchHttp($origin, '/api/action', 'POST', $headers, json_encode(['action' => 'package.scenarios', 'arguments' => ['execution_revision' => $v3['execution_revision']]], JSON_THROW_ON_ERROR), 180);
+        $result = json_decode($smoke['body'], true, 32, JSON_THROW_ON_ERROR);
+        workbenchCheck($smoke['status'] === 200 && ! $result['certified'] && in_array('connection.validate:negative', $result['smoke_checks'], true), 'Event packages run isolated boot and validation checks');
+        $create = workbenchHttp($origin, '/api/action', 'POST', $headers, json_encode(['action' => 'connection.create', 'arguments' => ['execution_revision' => $v3['execution_revision']]], JSON_THROW_ON_ERROR));
+        workbenchCheck($create['status'] === 422, 'Event packages cannot create a protocol 1 connection');
         DeveloperTools::scaffold('acme/replacements', $directory.'/replacement', 'reference');
         $source = DeveloperTools::export($directory.'/replacement', $directory.'/replacement.zip');
         $uploaded = workbenchHttp($origin, '/api/upload', 'POST', ['Cookie: '.$cookie, 'X-CSRF-Token: '.$json['csrf']], ['package' => new CURLFile($source['zip'])], 180);

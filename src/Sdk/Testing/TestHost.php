@@ -759,6 +759,9 @@ final class TestHost
             'body' => $args['body'] ?? [],
             'mutating' => false,
         ], $invocation);
+        if (in_array($httpReply['status'], [401, 403], true)) {
+            return ['status' => $httpReply['status']];
+        }
         if ($httpReply['status'] < 200 || $httpReply['status'] >= 300) {
             throw new RuntimeException('token_acquisition_failed');
         }

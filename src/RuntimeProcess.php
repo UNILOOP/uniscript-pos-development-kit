@@ -28,7 +28,8 @@ final class RuntimeProcess
         // Validate before any untrusted process starts.
         $invocation = Invocation::fromArray($envelope);
         $protocolVersion = $invocation->protocolVersion();
-        $limit = PayloadLimits::forPackage($envelope['package_id']);
+        $responseLimit = PayloadLimits::responseForPackage($envelope['package_id']);
+        $limit = max($responseLimit, PayloadLimits::forPackage($envelope['package_id']));
         $process = proc_open($command, [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
         if (! is_resource($process)) {
             throw new RuntimeException('runtime_start_failed');
@@ -47,7 +48,7 @@ final class RuntimeProcess
                 $chunk = stream_get_contents($pipes[1]);
                 $buffer .= $chunk;
                 stream_get_contents($pipes[2], 65536);
-                if (strlen($buffer) > $limit || microtime(true) - $started > 30 || strtotime($envelope['deadline']) <= time()) {
+                if (strlen($buffer) > $limit + 1 || microtime(true) - $started > 30 || strtotime($envelope['deadline']) <= time()) {
                     throw new RuntimeException('runtime_limit');
                 }
                 while (($newline = strpos($buffer, "\n")) !== false) {
@@ -69,10 +70,10 @@ final class RuntimeProcess
                         fwrite($pipes[0], json_encode($reply, JSON_THROW_ON_ERROR)."\n");
                         fflush($pipes[0]);
                     } else {
-                        if ($result !== null) {
-                            throw new RuntimeException('multiple_results');
+                        if ($result !== null || strlen($line) > $responseLimit) {
+                            throw new RuntimeException('invalid_runtime_result');
                         }
-                        $result = Result::fromArray($message, $limit);
+                        $result = Result::fromArray($message, $responseLimit);
                     }
                 }
                 $status = proc_get_status($process);

@@ -5,8 +5,10 @@ declare(strict_types=1);
 require dirname(__DIR__).'/bootstrap.php';
 
 use UniScript\Integration\Archive;
+use UniScript\Integration\ConfigurationSchema;
 use UniScript\Integration\Invocation;
 use UniScript\Integration\Manifest;
+use UniScript\Integration\PayloadLimits;
 use UniScript\Integration\Platform;
 use UniScript\Integration\Process;
 use UniScript\Integration\Result;
@@ -56,6 +58,29 @@ try {
     file_put_contents($pkg.'/integration.json', '{}');
     $reject(static fn () => Manifest::read($pkg), 'ambiguous_manifest_rejected');
     unlink($pkg.'/integration.json');
+
+    $withPattern = $baseManifest;
+    $withPattern['configuration_schema']['properties']['store_code']['pattern'] = '^STORE-[0-9]{3}$';
+    $writeManifest($withPattern);
+    $schema = json_decode(json_encode(Manifest::read($pkg)['configuration_schema'], JSON_THROW_ON_ERROR));
+    ConfigurationSchema::validateValues($schema, ['store_code' => 'STORE-123', 'region' => 'us-east'], false, true);
+    $reject(static fn () => ConfigurationSchema::validateValues($schema, ['store_code' => 'STORE-XYZ', 'region' => 'us-east'], false, true), 'pattern_enforced');
+    foreach (['.*', '^[$', '^foo~bar$', '^'.str_repeat('a', 255).'$'] as $pattern) {
+        $withPattern['configuration_schema']['properties']['store_code']['pattern'] = $pattern;
+        $writeManifest($withPattern);
+        $reject(static fn () => Manifest::read($pkg), 'invalid_pattern_rejected');
+    }
+    foreach ([[], null, ['invocation_bytes' => 2048], ['max_envelope_bytes' => 1023], ['max_response_bytes' => 12582913], ['max_response_bytes' => '2048']] as $limits) {
+        $writeManifest([...$baseManifest, 'limits' => $limits]);
+        $reject(static fn () => Manifest::read($pkg), 'invalid_v3_limits_rejected');
+    }
+    $id = $baseManifest['package_id'];
+    $writeManifest([...$baseManifest, 'limits' => ['max_envelope_bytes' => 12582912, 'max_response_bytes' => 1024]]);
+    Manifest::read($pkg);
+    $check(PayloadLimits::forPackage($id) === 12582912 && PayloadLimits::responseForPackage($id) === 1024, 'v3_limits_are_independent');
+    $writeManifest([...$baseManifest, 'limits' => new stdClass]);
+    Manifest::read($pkg);
+    $check(PayloadLimits::forPackage($id) === 1048576 && PayloadLimits::responseForPackage($id) === 1048576, 'empty_limits_reset_release_overrides');
 
     // 3. Egress origin allowlist validation matching host PackageEgressPolicy (exact HTTPS origins, https://*.domain.tld, optional port, config_base_url_field)
     $goodEgress = $baseManifest;

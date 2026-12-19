@@ -70,6 +70,7 @@ if (Manifest::isV3($manifest)) {
         'version' => $manifest['version'],
         'manifest_version' => $manifest['manifest_version'],
         'protocol_version' => $manifest['protocol_version'],
+        'scenario_counts' => [],
         'source_sha256' => $digest,
         'file_count' => count($files),
         'files' => array_keys($files),

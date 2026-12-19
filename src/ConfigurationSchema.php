@@ -54,7 +54,7 @@ final class ConfigurationSchema
         if ($allowUiHints) {
             self::assertRootUiMetadata($schema);
         }
-        $fieldAllowed = ['type', 'title', 'description', 'enum', 'minLength', 'maxLength', 'minimum', 'maximum'];
+        $fieldAllowed = ['type', 'title', 'description', 'enum', 'minLength', 'maxLength', 'minimum', 'maximum', 'pattern'];
         if ($allowUiHints) {
             $fieldAllowed[] = 'x_ui';
         }
@@ -66,6 +66,12 @@ final class ConfigurationSchema
                 throw new InvalidArgumentException('configuration_field_unsupported');
             }
             self::labels($field);
+            if (property_exists($field, 'pattern') && ($field->type !== 'string' || ! is_string($field->pattern)
+                || ! str_starts_with($field->pattern, '^') || ! str_ends_with($field->pattern, '$')
+                || strlen($field->pattern) > 256 || preg_match('/[~\x00-\x1f\x7f]/', $field->pattern)
+                || @preg_match(self::boundedPattern($field->pattern), '') === false)) {
+                throw new InvalidArgumentException('configuration_string_pattern');
+            }
             foreach (['minLength', 'maxLength'] as $key) {
                 if (property_exists($field, $key) && ($field->type !== 'string' || ! is_int($field->{$key}) || $field->{$key} < 0 || $field->{$key} > 4096)) {
                     throw new InvalidArgumentException('configuration_string_bound');
@@ -279,12 +285,20 @@ final class ConfigurationSchema
         }
     }
 
+    private static function boundedPattern(string $pattern): string
+    {
+        return '~(*LIMIT_MATCH=10000)(*LIMIT_DEPTH=100)'.$pattern.'~uD';
+    }
+
     private static function value(mixed $value, stdClass $field, bool $withEnum = true): bool
     {
         if (! self::type($value, $field->type)) {
             return false;
         }
         if (is_string($value) && (($length = preg_match_all('/./us', $value)) === false || $length < ($field->minLength ?? 0) || $length > ($field->maxLength ?? 4096))) {
+            return false;
+        }
+        if (isset($field->pattern) && preg_match(self::boundedPattern($field->pattern), $value) !== 1) {
             return false;
         }
         if ((is_int($value) || is_float($value)) && ((isset($field->minimum) && $value < $field->minimum) || (isset($field->maximum) && $value > $field->maximum))) {

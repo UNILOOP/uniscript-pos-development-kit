@@ -14,21 +14,22 @@ use UniScript\Integration\ScopedServices;
 // OS/container isolation is mandatory outside synthetic development.
 $protocolVersion = '1';
 try {
-    $input = fgets(STDIN, 12582914);
+    $input = fgets(STDIN, 12582915);
     if ($input === false) {
         throw new RuntimeException('missing_invocation');
     }
-    if (strlen($input) > 12582912) {
+    if (strlen(rtrim($input, "\n")) > 12582912) {
         throw new RuntimeException('input_too_large');
     }
     $decoded = json_decode($input, true, 32, JSON_THROW_ON_ERROR);
     if (is_array($decoded) && ($decoded['protocol_version'] ?? null) === '2') {
         $protocolVersion = '2';
     }
-    $invocation = Invocation::fromArray($decoded);
-    $limit = PayloadLimits::forPackage($invocation->envelope['package_id']);
     $root = getenv('PACKAGE_ROOT') ?: '/package';
     $revision = getenv('EXECUTION_REVISION') ?: throw new RuntimeException('execution_revision_not_configured');
+    $runtime = new Runtime($root, $revision);
+    $invocation = Invocation::fromArray($decoded);
+    $limit = PayloadLimits::forPackage($invocation->envelope['package_id']);
     $endpoint = getenv('HOST_SERVICES_URL') ?: '';
     $services = new ScopedServices($invocation, static function (array $request) use ($endpoint, $limit): array {
         if (getenv('SERVICE_TRANSPORT') === 'stdio') {
@@ -60,7 +61,7 @@ try {
     });
     ob_start();
     try {
-        $result = (new Runtime($root, $revision))->invoke($invocation, $services);
+        $result = $runtime->invoke($invocation, $services);
     } finally {
         ob_end_clean();
     }

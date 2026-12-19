@@ -288,9 +288,6 @@ final class Manifest
         if (array_key_exists('api_permissions', $manifest)) {
             self::validateApiPermissions($object->api_permissions, $manifest['api_permissions'], $contract['manifest']['api_permissions']);
         }
-        if (array_key_exists('limits', $manifest)) {
-            PayloadLimits::declare($manifest['package_id'], $manifest['limits']);
-        }
         $credentialFields = [];
         if (property_exists($object, 'configuration_schema')) {
             $configSchema = self::resolveSchema($root, $object->configuration_schema);
@@ -326,6 +323,10 @@ final class Manifest
         if (is_file($root.'/composer.lock')) {
             JsonDocument::decode(file_get_contents($root.'/composer.lock'), true);
         }
+        if (property_exists($object, 'limits') && ! $object->limits instanceof stdClass) {
+            throw new InvalidArgumentException('manifest_limits');
+        }
+        PayloadLimits::declareV3($manifest['package_id'], $manifest['limits'] ?? []);
         // Normalize defaults so callers can safely read runtime.extensions and events.
         $manifest['runtime']['extensions'] ??= [];
 

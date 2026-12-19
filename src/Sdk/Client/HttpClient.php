@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace UniScript\PosSdk\Client;
 
 use InvalidArgumentException;
+use RuntimeException;
 use UniScript\Integration\Services;
 
 final readonly class HttpClient
@@ -92,6 +93,9 @@ final readonly class HttpClient
     public function acquireToken(array $request): TokenHandle
     {
         $response = $this->services->request('http', 'acquire_token', $request);
+        if (in_array($response['status'] ?? null, [401, 403], true)) {
+            throw new RuntimeException('token_authentication_failed', $response['status']);
+        }
         $handle = $response['token_handle'] ?? '';
         if (! is_string($handle) || $handle === '') {
             throw new InvalidArgumentException('token_handle_missing');

@@ -30,6 +30,7 @@ test('only a bundled version offers offline scenarios and sends its own executio
     app.setState({sources: [], packages: [
         {manifest: {}, execution_revision: 'legacy'},
         {manifest: {}, execution_revision: 'current', scenario_counts: {'identity.describe': 1, 'orders.reship': 3}},
+        {manifest: {manifest_version: 3}, execution_revision: 'events'},
     ]});
     let rows, request;
     app.context.table = (_parent, _headers, data) => { rows = data; };
@@ -42,6 +43,11 @@ test('only a bundled version offers offline scenarios and sends its own executio
     assert.equal(request[0], 'package.scenarios');
     assert.equal(request[1].execution_revision, 'current');
     assert.match(request[2], /including 3 for reshipments/);
+    const buttons = rows[2][3].children.filter(child => child.tag === 'button');
+    assert.deepEqual(Array.from(buttons, button => button.textContent), ['Run smoke checks']);
+    await buttons[0].click();
+    assert.equal(request[0], 'package.scenarios');
+    assert.equal(request[1].execution_revision, 'events');
 });
 
 test('legacy diagnostics uses an explicit host fallback on every modern surface', () => {

@@ -138,6 +138,9 @@ final class Workbench
     {
         $execution = self::text($input, 'execution_revision');
         $package = $state['packages'][$execution] ?? throw new InvalidArgumentException('package_not_found');
+        if (Manifest::isV3($package['manifest'])) {
+            throw new InvalidArgumentException('use_package_tests_for_v3_connections');
+        }
         $id = WorkbenchState::uuid();
         $config = self::object($input, 'config');
         $credentials = self::object($input, 'credentials');
@@ -271,7 +274,7 @@ final class Workbench
         $target = self::text($input, 'execution_revision');
         $package = $state['packages'][$target] ?? throw new InvalidArgumentException('package_not_found');
         $original = $state['packages'][$connection['execution_revision']];
-        if ($package['manifest']['package_id'] !== $original['manifest']['package_id'] || $target === $connection['execution_revision']) {
+        if (Manifest::isV3($package['manifest']) || $package['manifest']['package_id'] !== $original['manifest']['package_id'] || $target === $connection['execution_revision']) {
             throw new InvalidArgumentException('upgrade_package_mismatch');
         }
         $this->validate($package, 'configuration_schema', $connection['config']);
@@ -1329,6 +1332,9 @@ final class Workbench
     private function schema(array $package, string $name, bool $resource = false): ?array
     {
         $path = $resource ? ($package['manifest']['resource_schemas'][$name] ?? null) : ($package['manifest'][$name] ?? null);
+        if (is_array($path) && Manifest::isV3($package['manifest'])) {
+            return $path;
+        }
         if (! is_string($path)) {
             return null;
         }

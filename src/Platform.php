@@ -314,6 +314,7 @@ final class Platform
         $record['_package_id'] = $manifest['package_id'];
         $record['_manifest_version'] = 3;
         $record['_protocol_version'] = '2';
+        $record['_limits'] = $manifest['limits'] ?? [];
         $record['_package_version'] = $manifest['version'];
         $record['_conformance_package_root'] = $inspection;
         $record['_conformance_profile_sha256'] = self::v3SmokeFingerprint($manifest['package_id'], $manifest['version']);
@@ -507,6 +508,8 @@ final class Platform
         }
         $isV3 = ($cert['_manifest_version'] ?? 1) === 3;
         if ($isV3) {
+            $record['_limits'] = $cert['_limits'] ?? [];
+            PayloadLimits::declareV3($cert['_package_id'], $record['_limits']);
             $health = $this->syntheticV2Envelope($record, ['package_id' => $cert['_package_id']], 'package.describe', []);
             $health['environment'] = $record['environment'];
         } else {
@@ -540,11 +543,10 @@ final class Platform
 
     public function invoke(array $envelope): Result
     {
-        $invocation = Invocation::fromArray($envelope);
         $deployment = null;
         foreach (glob($this->state.'/deployments/*.json') as $file) {
             $candidate = json_decode(file_get_contents($file), true, 32, JSON_THROW_ON_ERROR);
-            if ($candidate['status'] === 'ready' && $candidate['execution_uuid'] === $envelope['execution_revision'] && $candidate['_package_id'] === $envelope['package_id'] && $candidate['environment'] === ($envelope['deployment_environment'] ?? $envelope['environment'])) {
+            if ($candidate['status'] === 'ready' && $candidate['execution_uuid'] === ($envelope['execution_revision'] ?? null) && $candidate['_package_id'] === ($envelope['package_id'] ?? null) && $candidate['environment'] === ($envelope['deployment_environment'] ?? $envelope['environment'] ?? null)) {
                 $deployment = $candidate;
                 break;
             }
@@ -552,6 +554,10 @@ final class Platform
         if ($deployment === null) {
             throw new RuntimeException('deployment_not_ready');
         }
+        if (($deployment['_manifest_version'] ?? 1) === 3) {
+            PayloadLimits::declareV3($deployment['_package_id'], $deployment['_limits'] ?? []);
+        }
+        $invocation = Invocation::fromArray($envelope);
         if ($envelope['environment'] === 'production' || ($envelope['deployment_environment'] ?? $envelope['environment']) === 'production') {
             if ($deployment['environment'] !== 'production') {
                 throw new RuntimeException('production_not_enabled');
@@ -605,6 +611,7 @@ final class Platform
             || ($cert['source_sha256'] ?? null) !== $deployment['source_sha256']
             || ($cert['digests']['executable_image_sha256'] ?? null) !== $deployment['executable_image_sha256']
             || ($cert['certification_summary']['operations'] ?? null) !== $deployment['_operations']
+            || ($cert['_limits'] ?? []) !== ($deployment['_limits'] ?? [])
             || ($deployment['_package_version'] ?? $cert['_package_version'] ?? '') !== ($cert['_package_version'] ?? '')) {
             throw new RuntimeException('deployment_binding_mismatch');
         }

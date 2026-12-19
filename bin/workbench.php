@@ -7,6 +7,7 @@ ini_set('display_errors', '0');
 require dirname(__DIR__).'/bootstrap.php';
 
 use UniScript\Integration\Archive;
+use UniScript\Integration\Manifest;
 use UniScript\Integration\StaticUi;
 use UniScript\Integration\Workbench;
 use UniScript\Integration\WorkbenchState;
@@ -31,6 +32,33 @@ function workbenchJson(array $value, int $status = 200): never
     header('Cache-Control: no-store');
     echo json_encode($value, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES);
     exit;
+}
+
+/** @return Generator<string, array{id: string, label: string}> */
+function workbenchSources(array $directories): Generator
+{
+    foreach ($directories as $base) {
+        if (! is_string($base) || ! is_dir($base)) {
+            continue;
+        }
+        foreach (new DirectoryIterator($base) as $entry) {
+            if ($entry->isDot() || ! $entry->isDir() || $entry->isLink()) {
+                continue;
+            }
+            $root = $entry->getRealPath();
+            if ($root === false) {
+                continue;
+            }
+            try {
+                $manifest = $root.'/'.Manifest::manifestFile($root);
+            } catch (InvalidArgumentException) {
+                continue;
+            }
+            if (is_file($manifest) && ! is_link($manifest)) {
+                yield $root => ['id' => hash('sha256', $root), 'label' => basename($base).'/'.$entry->getFilename()];
+            }
+        }
+    }
 }
 
 function workbenchAssetUnavailable(): never
@@ -92,18 +120,7 @@ try {
         exit;
     }
     if ($method === 'GET' && $path === '/api/state') {
-        $choices = [];
-        foreach ([$kit.'/examples', $workspace] as $base) {
-            if (! is_string($base) || ! is_dir($base)) {
-                continue;
-            }
-            foreach (new DirectoryIterator($base) as $entry) {
-                if ($entry->isDot() || ! $entry->isDir() || $entry->isLink() || ! is_file($entry->getPathname().'/integration.json')) {
-                    continue;
-                }
-                $choices[] = ['id' => hash('sha256', (string) realpath($entry->getPathname())), 'label' => basename($base).'/'.$entry->getFilename()];
-            }
-        }
+        $choices = iterator_to_array(workbenchSources([$kit.'/examples', $workspace]), false);
         workbenchJson([...$workbench->snapshot(), 'csrf' => $_SESSION['csrf'], 'sources' => $choices]);
     }
     if ($method === 'GET' && $path === '/') {
@@ -133,17 +150,9 @@ try {
         workbenchJson(['error' => 'json_object_required'], 422);
     }
     if ($path === '/api/load') {
-        foreach ([$kit.'/examples', $workspace] as $base) {
-            if (! is_string($base) || ! is_dir($base)) {
-                continue;
-            }
-            foreach (new DirectoryIterator($base) as $entry) {
-                if ($entry->isDot() || ! $entry->isDir() || $entry->isLink() || ! is_file($entry->getPathname().'/integration.json')) {
-                    continue;
-                }
-                if (hash_equals(hash('sha256', (string) realpath($entry->getPathname())), (string) ($input['source_id'] ?? ''))) {
-                    workbenchJson($workbench->load($entry->getPathname()));
-                }
+        foreach (workbenchSources([$kit.'/examples', $workspace]) as $root => $source) {
+            if (hash_equals($source['id'], (string) ($input['source_id'] ?? ''))) {
+                workbenchJson($workbench->load($root));
             }
         }
         workbenchJson(['error' => 'choose_a_configured_workspace'], 422);
