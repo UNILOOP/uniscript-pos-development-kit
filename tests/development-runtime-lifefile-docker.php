@@ -6,6 +6,7 @@ require dirname(__DIR__).'/bootstrap.php';
 
 use UniScript\Integration\DevelopmentRuntime;
 use UniScript\Integration\JsonDocument;
+use UniScript\Integration\Manifest;
 
 $root = dirname(__DIR__);
 $package = getenv('UNISCRIPT_LIFEFILE_PACKAGE') ?: throw new RuntimeException('Set UNISCRIPT_LIFEFILE_PACKAGE to the separately checked out LifeFile v2 source.');
@@ -21,6 +22,16 @@ function check(bool $value, string $reason): void
         throw new RuntimeException($reason);
     }
 }
+
+if (Manifest::isV3($deployment['manifest'])) {
+    check($deployment['manifest']['package_id'] === $fixture['package_id'], 'fixture_package_identity');
+    $result = $runtime->runScenarios($deployment);
+    check($result['status'] === 'passed' && in_array('connection.validate:negative', $result['smoke_checks'], true), 'isolated_event_smoke_checks');
+    echo json_encode(['result' => 'passed', 'assertions' => $checks, 'smoke_checks' => $result['smoke_checks'], 'source_sha256' => $deployment['source_sha256'], 'simulated_vendor' => true], JSON_THROW_ON_ERROR)."\n";
+
+    return;
+}
+
 $invoke = static fn (string $operation, array $input = [], array $scope = []): array => $runtime->invoke($deployment, $operation, $input, $fixture['configuration'], $fixture['credentials'], [], $scope);
 check($invoke('identity.describe')['data']['package_id'] === $fixture['package_id'], 'same_adapter_different_vendor');
 check($invoke('configuration.validate')['kind'] === 'success', 'configuration');

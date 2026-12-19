@@ -84,6 +84,8 @@ try {
         $built = workbenchHttp($origin, '/api/load', 'POST', $headers, json_encode(['source_id' => $sources['examples/v3-reference']], JSON_THROW_ON_ERROR), 180);
         $v3 = json_decode($built['body'], true, 32, JSON_THROW_ON_ERROR);
         workbenchCheck($built['status'] === 200 && isset($v3['configuration_schema']['properties']['store_code']), 'Event package loads with inline configuration');
+        $export = DeveloperTools::export(dirname(__DIR__).'/examples/v3-reference', $directory.'/v3.zip');
+        workbenchCheck($v3['source_sha256'] === $export['source_sha256'], 'Workbench and kit exports package the same event source');
         $smoke = workbenchHttp($origin, '/api/action', 'POST', $headers, json_encode(['action' => 'package.scenarios', 'arguments' => ['execution_revision' => $v3['execution_revision']]], JSON_THROW_ON_ERROR), 180);
         $result = json_decode($smoke['body'], true, 32, JSON_THROW_ON_ERROR);
         workbenchCheck($smoke['status'] === 200 && ! $result['certified'] && in_array('connection.validate:negative', $result['smoke_checks'], true), 'Event packages run isolated boot and validation checks');

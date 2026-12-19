@@ -10,6 +10,7 @@ use UniScript\Integration\Manifest;
 $root = realpath($argv[1] ?? '') ?: throw new InvalidArgumentException('usage: php bin/package.php PACKAGE OUTPUT.zip');
 $output = $argv[2] ?? throw new InvalidArgumentException('output_required');
 $manifest = Manifest::read($root);
+$isV3 = Manifest::isV3($manifest);
 $files = [];
 $source = new RecursiveDirectoryIterator($root, FilesystemIterator::SKIP_DOTS);
 $developmentNames = ['.git', '.gitignore', '.gitattributes', '.gitmodules', '.github', '.editorconfig', '.vscode', '.idea', '.agents', '.codex', 'node_modules', 'tests', 'test', 'fixtures', 'dev-fixtures', 'var', 'dist', 'coverage', 'package.json', 'package-lock.json', 'pnpm-lock.yaml', 'yarn.lock'];
@@ -20,6 +21,9 @@ foreach ($iterator as $file) {
         throw new InvalidArgumentException('regular_files_only');
     }
     $relative = substr($file->getPathname(), strlen($root) + 1);
+    if ($isV3 && strtolower($relative) === 'readme.md') {
+        continue;
+    }
     Manifest::path($relative);
     if (preg_match('~(?:^|/)(?:vendor|node_modules|\.git|auth\.json|\.env)(?:/|$)~i', $relative)) {
         throw new InvalidArgumentException('forbidden_source_path');
@@ -27,7 +31,7 @@ foreach ($iterator as $file) {
     $files[$relative] = $file->getPathname();
 }
 $required = [$manifest['runtime']['entrypoint']];
-if (! Manifest::isV3($manifest)) {
+if (! $isV3) {
     foreach ($manifest['operations'] as $operation) {
         $required[] = $operation['input_schema'];
         $required[] = $operation['output_schema'];
@@ -64,7 +68,7 @@ foreach ($files as $name => $path) {
 }
 $zip->close();
 $digest = hash_file('sha256', $output);
-if (Manifest::isV3($manifest)) {
+if ($isV3) {
     echo json_encode([
         'package_id' => $manifest['package_id'],
         'version' => $manifest['version'],

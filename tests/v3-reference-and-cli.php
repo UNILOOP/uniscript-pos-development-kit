@@ -5,6 +5,7 @@ declare(strict_types=1);
 require dirname(__DIR__).'/bootstrap.php';
 
 use UniScript\Integration\Archive;
+use UniScript\Integration\DeveloperTools;
 use UniScript\Integration\Process;
 
 $kitRoot = dirname(__DIR__);
@@ -28,18 +29,25 @@ try {
     $scaffoldDir = $work.'/acme-rx';
     $initOut = json_decode(Process::run([PHP_BINARY, $kitRoot.'/bin/uniscript-pos.php', 'init', 'acme/acme-rx', $scaffoldDir, '--json'], 30), true, 32, JSON_THROW_ON_ERROR);
     $check($initOut['result'] === 'initialized' && $initOut['package_id'] === 'acme/acme-rx' && is_file($scaffoldDir.'/manifest.json') && is_file($scaffoldDir.'/src/Package.php') && is_file($scaffoldDir.'/tests/PackageTest.php'), 'cli_init_scaffolds_v3_package');
+    $check(is_file($scaffoldDir.'/README.md'), 'cli_init_keeps_developer_readme');
 
     // 3. CLI `test` passes smoke certification + PackageTest on scaffolded package (ZERO Docker!)
     $testOut = json_decode(Process::run([PHP_BINARY, $kitRoot.'/bin/uniscript-pos.php', 'test', $scaffoldDir, '--json'], 30), true, 32, JSON_THROW_ON_ERROR);
     $check($testOut['result'] === 'passed' && count($testOut['smoke_checks']) >= 6 && ($testOut['tests']['PackageTest.php']['status'] ?? null) === 'passed', 'cli_test_passes_on_scaffolded_package');
 
-    // 4. CLI `pack` produces deterministic ZIP excluding tests/ and outputs readable review summary
+    // 4. CLI and kit exports keep runtime resources and omit developer files.
+    mkdir($scaffoldDir.'/resources', 0700);
+    file_put_contents($scaffoldDir.'/resources/README.md', 'Package help');
+    file_put_contents($scaffoldDir.'/scenarios.json', '{"version":1,"scenarios":{}}');
     $zip1 = $work.'/acme-1.zip';
     $zip2 = $work.'/acme-2.zip';
     $pack1 = json_decode(Process::run([PHP_BINARY, $kitRoot.'/bin/uniscript-pos.php', 'pack', $scaffoldDir, $zip1, '--json'], 30), true, 32, JSON_THROW_ON_ERROR);
+    file_put_contents($scaffoldDir.'/README.md', 'Updated local setup instructions');
     $pack2 = json_decode(Process::run([PHP_BINARY, $kitRoot.'/bin/uniscript-pos.php', 'pack', $scaffoldDir, $zip2, '--json'], 30), true, 32, JSON_THROW_ON_ERROR);
     $check($pack1['result'] === 'packed' && hash_equals($pack1['source_sha256'], $pack2['source_sha256']), 'cli_pack_deterministic_zip');
-    $check(! in_array('tests/PackageTest.php', $pack1['files'], true) && in_array('manifest.json', $pack1['files'], true) && in_array('src/Package.php', $pack1['files'], true), 'cli_pack_excludes_tests');
+    $check($pack1['files'] === ['manifest.json', 'resources/README.md', 'scenarios.json', 'src/Package.php'], 'cli_pack_excludes_only_developer_files');
+    $export = DeveloperTools::export($scaffoldDir, $work.'/kit-export.zip');
+    $check(hash_equals($pack1['source_sha256'], $export['source_sha256']), 'kit_export_matches_cli_pack');
     $check($pack1['phi_entity_badge'] === true && $pack1['ui_profile'] === 'declarative-v2' && $pack1['archive_intake'] === 'passed', 'cli_pack_review_summary_complete');
     $unpacked = Archive::unpack($zip1, $work.'/unpacked-cli', $pack1['source_sha256']);
     $check($unpacked['package_id'] === 'acme/acme-rx', 'cli_pack_passes_platform_archive_unpack');
