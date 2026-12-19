@@ -104,6 +104,59 @@ try {
         $reject(static fn () => Manifest::read($pkg), 'bad_egress_rejected:'.$badOrigin);
     }
 
+    // 3b. Manifest v3 `documents` block validation matching host PackageDocumentService / PackageManifestV3Validator
+    $goodDocuments = $baseManifest;
+    $goodDocuments['documents'] = [
+        'prescription_pdf' => 'required',
+        'allow_package_pdf_generation' => true,
+        'allowed_document_roles' => ['prescription_pdf', 'order_cover_sheet', 'fulfillment_packet', 'packing_slip'],
+        'max_documents_per_order' => 4,
+    ];
+    $writeManifest($goodDocuments);
+    $readDocuments = Manifest::read($pkg)['documents'];
+    $check(
+        $readDocuments['prescription_pdf'] === 'required'
+        && $readDocuments['allow_package_pdf_generation'] === true
+        && count($readDocuments['allowed_document_roles']) === 4
+        && $readDocuments['max_documents_per_order'] === 4,
+        'valid_documents_block_accepted',
+    );
+
+    $minimalDocs = $baseManifest;
+    $minimalDocs['documents'] = [
+        'prescription_pdf' => 'none',
+        'allow_package_pdf_generation' => false,
+        'allowed_document_roles' => [],
+        'max_documents_per_order' => 1,
+    ];
+    $writeManifest($minimalDocs);
+    $check(Manifest::read($pkg)['documents']['prescription_pdf'] === 'none', 'minimal_documents_block_accepted');
+
+    $emptyDocsObj = $baseManifest;
+    $emptyDocsObj['documents'] = new stdClass;
+    $writeManifest($emptyDocsObj);
+    $check(Manifest::read($pkg)['documents'] === [], 'empty_documents_object_accepted');
+
+    foreach ([
+        'documents_array_not_object' => ['order_cover_sheet'],
+        'documents_unknown_key' => ['prescription_pdf' => 'optional', 'extra_key' => true],
+        'documents_invalid_prescription_mode' => ['prescription_pdf' => 'always'],
+        'documents_non_bool_generation' => ['allow_package_pdf_generation' => 'yes'],
+        'documents_roles_when_generation_false' => ['allow_package_pdf_generation' => false, 'allowed_document_roles' => ['order_cover_sheet']],
+        'documents_roles_when_generation_omitted' => ['allowed_document_roles' => ['order_cover_sheet']],
+        'documents_invalid_role' => ['allow_package_pdf_generation' => true, 'allowed_document_roles' => ['invoice_pdf']],
+        'documents_duplicate_role' => ['allow_package_pdf_generation' => true, 'allowed_document_roles' => ['order_cover_sheet', 'order_cover_sheet']],
+        'documents_max_zero' => ['max_documents_per_order' => 0],
+        'documents_max_over_4' => ['max_documents_per_order' => 5],
+        'documents_max_string' => ['max_documents_per_order' => '2'],
+    ] as $label => $badDocs) {
+        $bad = $baseManifest;
+        $bad['documents'] = $badDocs;
+        $writeManifest($bad);
+        $reject(static fn () => Manifest::read($pkg), $label);
+    }
+    $writeManifest($baseManifest);
+
     // 4. Enriched x_ui validation: BiDi spoofing, HTML tags, invalid widgets, unsafe anchors rejected
     $badBidi = $baseManifest;
     $badBidi['display_name'] = "Safe\u{202E}Spoof";
@@ -240,7 +293,7 @@ try {
     $check($roundTrip->protocolVersion === '2' && count($roundTrip->outcomes) === 1, 'v2_result_outcomes_roundtrip');
     $reject(static fn () => new Result('success', 'test.ok', [], [], [], 1048576, '1', [['type' => 'order.accepted', 'payload' => []]]), 'v1_result_cannot_carry_outcomes');
 
-    $svcInv = Invocation::fromArray([...$v2Env, 'request_budget' => 20]);
+    $svcInv = Invocation::fromArray([...$v2Env, 'request_budget' => 25]);
     $seenServices = [];
     $scoped = new ScopedServices($svcInv, static function (array $req) use (&$seenServices): array {
         $seenServices[] = $req['service'].'.'.$req['action'];
@@ -251,7 +304,7 @@ try {
         [$s, $a] = explode('.', $svcAction, 2);
         $scoped->request($s, $a, ['key' => 'x']);
     }
-    $check($seenServices === ScopedServices::V2_SERVICES, 'all_16_v2_services_allowed');
+    $check($seenServices === ScopedServices::V2_SERVICES && in_array('documents.resolve_prescription_pdf', $seenServices, true) && in_array('documents.render_pdf', $seenServices, true), 'all_v2_services_including_documents_allowed');
     $reject(static fn () => $scoped->request('http', 'request', []), 'v1_http_request_blocked_on_v2');
     $reject(static fn () => $scoped->request('http', 'send', ['secret' => 'x']), 'scope_or_secret_override_blocked_on_v2');
 

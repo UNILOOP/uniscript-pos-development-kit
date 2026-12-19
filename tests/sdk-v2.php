@@ -33,6 +33,7 @@ use UniScript\PosSdk\Outcomes\UiProjections;
 use UniScript\PosSdk\Package;
 use UniScript\PosSdk\Support\CsvHelper;
 use UniScript\PosSdk\Support\DateHelper;
+use UniScript\PosSdk\Support\PdfDocumentBuilder;
 use UniScript\PosSdk\Support\SafeErrorBuilder;
 use UniScript\PosSdk\Support\UiBuilder;
 use UniScript\PosSdk\Support\XmlHelper;
@@ -329,5 +330,324 @@ foreach ($allOutcomes as $outcome) {
 // Verify Package::toRuntimeMap() returns callable map for Runtime
 $runtimeMap = $pkg->toRuntimeMap();
 $check(isset($runtimeMap['package.describe'], $runtimeMap['connection.validate'], $runtimeMap['order.reship'], $runtimeMap['schedule.tick']), 'to_runtime_map_complete');
+
+// 7. PdfDocumentBuilder fluent spec + strict host-parity validation
+$pdfSpec = PdfDocumentBuilder::make('Custom Fulfillment Packet')
+    ->subtitle('Location #104')
+    ->banner('PRIORITY DISPATCH')
+    ->metadata(['Order ID' => 'ORD-500', 'Refrigerated' => true, 'Boxes' => 2])
+    ->section('Patient Details')
+    ->keyValues([
+        ['label' => 'Patient', 'value' => 'Grace Hopper'],
+        ['key' => 'DOB', 'value' => '1906-12-09'],
+    ])
+    ->paragraph('Ship via insulated overnight container.')
+    ->section('Line Items', static function (PdfDocumentBuilder $b): void {
+        $b->table(
+            ['SKU', 'Medication', 'Qty'],
+            [
+                ['SKU-1', 'Insulin Glargine', 3],
+                ['SKU-2', 'Alcohol Swabs'],
+            ],
+        );
+    })
+    ->notes('Call pharmacy upon receipt.')
+    ->notes(['Keep between 2C and 8C.'])
+    ->footer('Confidential pharmacy document')
+    ->paper('a4')
+    ->orientation('landscape')
+    ->toArray();
+
+$check($pdfSpec['title'] === 'Custom Fulfillment Packet', 'pdf_builder_title');
+$check($pdfSpec['subtitle'] === 'Location #104' && $pdfSpec['banner'] === 'PRIORITY DISPATCH', 'pdf_builder_subtitle_banner');
+$check($pdfSpec['metadata'][1] === ['label' => 'Refrigerated', 'value' => 'Yes'] && $pdfSpec['metadata'][2] === ['label' => 'Boxes', 'value' => '2'], 'pdf_builder_metadata_scalar_normalization');
+$check(count($pdfSpec['sections']) === 2 && $pdfSpec['sections'][0]['heading'] === 'Patient Details' && $pdfSpec['sections'][0]['paragraphs'] === ['Ship via insulated overnight container.'], 'pdf_builder_sections_fluent');
+$check($pdfSpec['sections'][1]['table']['columns'] === ['SKU', 'Medication', 'Qty'] && $pdfSpec['sections'][1]['table']['rows'][1] === ['SKU-2', 'Alcohol Swabs', ''], 'pdf_builder_table_pads_short_rows');
+$check($pdfSpec['notes'] === ['Call pharmacy upon receipt.', 'Keep between 2C and 8C.'] && $pdfSpec['footer'] === 'Confidential pharmacy document', 'pdf_builder_notes_footer');
+$check($pdfSpec['paper'] === 'a4' && $pdfSpec['orientation'] === 'landscape', 'pdf_builder_layout');
+
+$reject(static fn () => PdfDocumentBuilder::make()->toArray(), 'pdf_builder_requires_title');
+$reject(static fn () => PdfDocumentBuilder::make('Title')->paper('legal'), 'pdf_builder_rejects_invalid_paper');
+$reject(static fn () => PdfDocumentBuilder::make('Title')->orientation('diagonal'), 'pdf_builder_rejects_invalid_orientation');
+$reject(static fn () => PdfDocumentBuilder::make('Title')->table([], []), 'pdf_builder_rejects_empty_columns');
+$reject(static fn () => PdfDocumentBuilder::make('Title')->table(['A'], [['1', '2']]), 'pdf_builder_rejects_wide_row');
+$reject(static fn () => PdfDocumentBuilder::validateSpec(['title' => 'Ok', 'unknown_key' => 1]), 'pdf_builder_rejects_unknown_spec_key');
+
+// 8. DocumentsClient + TestHost: resolvePrescriptionPdf, renderStructuredPdf, renderHtmlPdf, idempotency,
+//    manifest permissions, controlled-substance & sender-PDF guards, {{doc_base64:*}} and multipart doc_handle!
+$docPkg = Package::define()
+    ->onOrderSubmit(static function (OrderEvent $event, Host $host): Result {
+        $action = (string) ($event->get('test_action') ?? 'resolve_and_render');
+
+        if ($action === 'resolve_only') {
+            $resolved = $host->documents()->resolvePrescriptionPdf((bool) ($event->get('generate_if_missing') ?? false));
+
+            return Result::v2('success', 'doc.resolved', ['document' => $resolved]);
+        }
+
+        if ($action === 'render_html') {
+            $rendered = $host->documents()->renderHtmlPdf(
+                documentRole: (string) ($event->get('role') ?? 'order_cover_sheet'),
+                html: (string) ($event->get('html') ?? '<h1>Cover</h1><p>Order summary</p>'),
+                documentKey: is_string($event->get('key')) ? (string) $event->get('key') : null,
+                options: is_array($event->get('options')) ? $event->get('options') : [],
+            );
+
+            return Result::v2('success', 'doc.rendered_html', ['document' => $rendered]);
+        }
+
+        if ($action === 'render_structured') {
+            $role = (string) ($event->get('role') ?? 'order_cover_sheet');
+            $key = is_string($event->get('key')) ? (string) $event->get('key') : null;
+            $builder = PdfDocumentBuilder::make('Order Packet '.$event->orderId())
+                ->section('Summary')
+                ->keyValues(['Order' => $event->orderId()]);
+            $first = $host->documents()->renderStructuredPdf($role, $builder, $key);
+            $second = ($event->get('render_twice') ?? false) === true
+                ? $host->documents()->renderStructuredPdf($role, $builder, $key)
+                : null;
+
+            return Result::v2('success', 'doc.rendered_structured', ['first' => $first, 'second' => $second]);
+        }
+
+        if ($action === 'render_key_conflict') {
+            $builder = PdfDocumentBuilder::make('First Role Doc');
+            $host->documents()->renderStructuredPdf('order_cover_sheet', $builder, 'shared-key');
+            $host->documents()->renderStructuredPdf('packing_slip', $builder, 'shared-key');
+
+            return Result::v2('success', 'doc.conflict_unreachable');
+        }
+
+        if ($action === 'render_over_limit') {
+            $builder = PdfDocumentBuilder::make('Doc');
+            $host->documents()->renderStructuredPdf('order_cover_sheet', $builder, 'doc-1');
+            $host->documents()->renderStructuredPdf('packing_slip', $builder, 'doc-2');
+            $host->documents()->renderStructuredPdf('fulfillment_packet', $builder, 'doc-3');
+
+            return Result::v2('success', 'doc.limit_unreachable');
+        }
+
+        if ($action === 'render_direct') {
+            $flat = $host->documents()->renderPdf([
+                'mode' => 'structured',
+                'document_role' => 'fulfillment_packet',
+                'document_key' => 'direct-flat',
+                'title' => 'Direct Flat Structured PDF',
+                'paper' => 'letter',
+                'orientation' => 'portrait',
+            ]);
+            $nested = $host->documents()->renderPdf([
+                'mode' => 'structured',
+                'document_role' => 'packing_slip',
+                'document_key' => 'direct-nested',
+                'spec' => PdfDocumentBuilder::make('Direct Nested Builder PDF'),
+            ]);
+
+            return Result::v2('success', 'doc.rendered_direct', ['flat' => $flat, 'nested' => $nested]);
+        }
+
+        // Default: resolve (generating if missing), render cover sheet, send BOTH {{doc_base64:*}} and multipart doc_handle!
+        $rx = $host->documents()->resolvePrescriptionPdf(generateIfMissing: true);
+        $cover = $host->documents()->renderStructuredPdf(
+            'order_cover_sheet',
+            PdfDocumentBuilder::make('Vendor Cover Sheet')->paragraph('Attach with prescription.'),
+            'cover-sheet',
+        );
+        $jsonResp = $host->http()->post('https://api.vendor.example/v2/orders', [
+            'idempotency_step' => 'send_json_docs',
+            'json' => [
+                'order_id' => $event->orderId(),
+                'rx_base64' => '{{doc_base64:'.$rx['doc_handle'].'}}',
+            ],
+        ]);
+        $mpResp = $host->http()->post('https://api.vendor.example/v2/orders/upload', [
+            'idempotency_step' => 'send_multipart_doc',
+            'multipart' => [
+                ['name' => 'order_id', 'contents' => $event->orderId()],
+                ['name' => 'cover_pdf', 'doc_handle' => $cover['doc_handle'], 'filename' => 'cover.pdf'],
+            ],
+        ]);
+
+        return Result::v2('remote_acceptance', 'order.accepted', [
+            'rx' => $rx,
+            'cover' => $cover,
+            'json_status' => $jsonResp->status(),
+            'multipart_status' => $mpResp->status(),
+        ]);
+    });
+
+$docsManifest = [
+    'package_id' => 'uniscript/doc-test',
+    'documents' => [
+        'prescription_pdf' => 'optional',
+        'allow_package_pdf_generation' => true,
+        'allowed_document_roles' => ['prescription_pdf', 'order_cover_sheet', 'packing_slip', 'fulfillment_packet'],
+        'max_documents_per_order' => 2,
+    ],
+];
+
+// 8a. Missing prescription PDF -> resolvePrescriptionPdf(false) returns null
+$missingRxHost = TestHost::forPackage($docPkg, $docsManifest);
+$missingRes = $missingRxHost->dispatch('order.submit', ['order' => ['order_id' => 'ord-doc-1'], 'test_action' => 'resolve_only', 'generate_if_missing' => false]);
+$check($missingRes->data()['document'] === null, 'resolve_rx_pdf_missing_returns_null');
+
+// 8b. Sender-supplied prescription PDF -> resolvePrescriptionPdf(false) returns handle with source=sender_supplied, system_generated=false
+$senderPdfBytes = "%PDF-1.4\n% sender signed rx\n%%EOF\n";
+$senderRxHost = TestHost::forPackage($docPkg, $docsManifest)->withPrescriptionPdf($senderPdfBytes, 'sender_supplied');
+$senderRes = $senderRxHost->dispatch('order.submit', ['order' => ['order_id' => 'ord-doc-2'], 'test_action' => 'resolve_only', 'generate_if_missing' => false]);
+$senderDoc = $senderRes->data()['document'];
+$check(
+    is_array($senderDoc)
+    && str_starts_with($senderDoc['doc_handle'], 'order-attachment:')
+    && $senderDoc['sha256'] === hash('sha256', $senderPdfBytes)
+    && $senderDoc['bytes'] === strlen($senderPdfBytes)
+    && $senderDoc['source'] === 'sender_supplied'
+    && $senderDoc['system_generated'] === false,
+    'resolve_sender_supplied_rx_pdf',
+);
+
+// 8c. Sender-supplied prescription PDF blocks package rendering `prescription_pdf`, but ALLOWS `order_cover_sheet`
+$reject(static fn () => $senderRxHost->dispatch('order.submit', [
+    'order' => ['order_id' => 'ord-doc-2'],
+    'test_action' => 'render_structured',
+    'role' => 'prescription_pdf',
+]), 'render_prescription_pdf_refused_when_sender_supplied_exists');
+$coverAlongsideSender = $senderRxHost->dispatch('order.submit', [
+    'order' => ['order_id' => 'ord-doc-2'],
+    'test_action' => 'render_structured',
+    'role' => 'order_cover_sheet',
+    'key' => 'cover-1',
+    'render_twice' => true,
+]);
+$check(
+    $coverAlongsideSender->data()['first']['reused'] === false
+    && $coverAlongsideSender->data()['second']['reused'] === true
+    && $coverAlongsideSender->data()['first']['doc_handle'] === $coverAlongsideSender->data()['second']['doc_handle']
+    && $coverAlongsideSender->data()['first']['sha256'] === $coverAlongsideSender->data()['second']['sha256'],
+    'render_structured_pdf_idempotent_reuse_per_document_key',
+);
+
+// 8d. Controlled substance refuses BOTH resolvePrescriptionPdf(true) AND renderStructuredPdf('prescription_pdf'), but allows `order_cover_sheet`
+$csHost = TestHost::forPackage($docPkg, $docsManifest)->withControlledSubstance();
+$reject(static fn () => $csHost->dispatch('order.submit', [
+    'order' => ['order_id' => 'ord-cs-1'],
+    'test_action' => 'resolve_only',
+    'generate_if_missing' => true,
+]), 'controlled_substance_refuses_system_generated_rx_pdf');
+$reject(static fn () => $csHost->dispatch('order.submit', [
+    'order' => ['order_id' => 'ord-cs-1'],
+    'test_action' => 'render_structured',
+    'role' => 'prescription_pdf',
+]), 'controlled_substance_refuses_package_generated_rx_pdf');
+$csCover = $csHost->dispatch('order.submit', [
+    'order' => ['order_id' => 'ord-cs-1'],
+    'test_action' => 'render_structured',
+    'role' => 'order_cover_sheet',
+]);
+$check(str_starts_with($csCover->data()['first']['doc_handle'], 'order-attachment:'), 'controlled_substance_still_allows_cover_sheet');
+
+// 8e. Non-prescription order injects mandatory non-prescription banner into package-generated `prescription_pdf`
+$nonRxHost = TestHost::forPackage($docPkg, $docsManifest)->withNonPrescriptionOrder();
+$nonRxRes = $nonRxHost->dispatch('order.submit', [
+    'order' => ['order_id' => 'ord-nonrx-1'],
+    'test_action' => 'render_structured',
+    'role' => 'prescription_pdf',
+]);
+$nonRxHandle = $nonRxRes->data()['first']['doc_handle'];
+$nonRxPdf = (string) $nonRxHost->documentContents($nonRxHandle);
+$check(
+    str_starts_with($nonRxPdf, '%PDF-1.4')
+    && str_contains($nonRxPdf, 'SYSTEM-GENERATED ORDER SUMMARY - NOT PRESCRIBER-SIGNED'),
+    'non_prescription_order_includes_mandatory_banner',
+);
+
+// 8f. HTML rendering (safe HTML accepted; script / event handler / external CSS / banner override rejected)
+$htmlHost = TestHost::forPackage($docPkg, $docsManifest);
+$htmlRes = $htmlHost->dispatch('order.submit', [
+    'order' => ['order_id' => 'ord-html-1'],
+    'test_action' => 'render_html',
+    'role' => 'packing_slip',
+    'key' => 'packing-slip-1',
+    'html' => '<style>h1 { font-size: 14pt; }</style><section><h1>Packing Slip</h1><p>Handle with care.</p></section>',
+    'options' => ['paper' => 'a4', 'orientation' => 'landscape'],
+]);
+$htmlDoc = $htmlRes->data()['document'];
+$check(
+    str_starts_with($htmlDoc['doc_handle'], 'order-attachment:')
+    && $htmlDoc['document_role'] === 'packing_slip'
+    && $htmlDoc['document_key'] === 'packing-slip-1'
+    && str_starts_with((string) $htmlHost->documentContents($htmlDoc['doc_handle']), '%PDF-1.4'),
+    'render_html_pdf_safe_succeeds',
+);
+foreach ([
+    'script_tag' => '<div><script>alert(1)</script></div>',
+    'event_handler' => '<div onclick="evil()">Click</div>',
+    'css_import' => '<style>@import url("https://evil.example/a.css");</style><p>Hi</p>',
+    'css_url' => '<style>body { background: url(https://evil.example/pixel.png); }</style><p>Hi</p>',
+    'img_tag' => '<img src="https://evil.example/x.png"><p>Hi</p>',
+    'banner_override' => '<style>.uniscript-mandatory-banner { display: none; }</style><p>Hi</p>',
+] as $unsafeLabel => $unsafeHtml) {
+    $reject(static fn () => $htmlHost->dispatch('order.submit', [
+        'order' => ['order_id' => 'ord-html-bad'],
+        'test_action' => 'render_html',
+        'role' => 'packing_slip',
+        'html' => $unsafeHtml,
+    ]), 'render_html_rejects_unsafe:'.$unsafeLabel);
+}
+
+// 8g. Manifest permissions, key conflict, and max_documents_per_order enforcement
+$noGenHost = TestHost::forPackage($docPkg, ['package_id' => 'uniscript/no-gen', 'documents' => ['allow_package_pdf_generation' => false, 'allowed_document_roles' => []]]);
+$reject(static fn () => $noGenHost->dispatch('order.submit', ['order' => ['order_id' => 'ord-ng'], 'test_action' => 'render_structured', 'role' => 'order_cover_sheet']), 'render_rejected_when_manifest_disallows_generation');
+
+$narrowRoleHost = TestHost::forPackage($docPkg, ['package_id' => 'uniscript/narrow', 'documents' => ['allow_package_pdf_generation' => true, 'allowed_document_roles' => ['order_cover_sheet']]]);
+$reject(static fn () => $narrowRoleHost->dispatch('order.submit', ['order' => ['order_id' => 'ord-nr'], 'test_action' => 'render_structured', 'role' => 'packing_slip']), 'render_rejected_for_disallowed_role');
+
+$conflictHost = TestHost::forPackage($docPkg, $docsManifest);
+$reject(static fn () => $conflictHost->dispatch('order.submit', ['order' => ['order_id' => 'ord-conf'], 'test_action' => 'render_key_conflict']), 'render_rejected_on_document_key_role_conflict');
+
+$limitHost = TestHost::forPackage($docPkg, $docsManifest); // max_documents_per_order = 2
+$reject(static fn () => $limitHost->dispatch('order.submit', ['order' => ['order_id' => 'ord-lim'], 'test_action' => 'render_over_limit']), 'render_rejected_over_max_documents_per_order');
+
+$directHost = TestHost::forPackage($docPkg, $docsManifest);
+$directRes = $directHost->dispatch('order.submit', ['order' => ['order_id' => 'ord-direct'], 'test_action' => 'render_direct']);
+$check(
+    str_starts_with($directRes->data()['flat']['doc_handle'], 'order-attachment:')
+    && $directRes->data()['flat']['document_role'] === 'fulfillment_packet'
+    && $directRes->data()['flat']['document_key'] === 'direct-flat'
+    && str_starts_with($directRes->data()['nested']['doc_handle'], 'order-attachment:')
+    && $directRes->data()['nested']['document_role'] === 'packing_slip'
+    && $directRes->data()['nested']['document_key'] === 'direct-nested'
+    && count($directHost->renderedDocuments()) === 2,
+    'render_pdf_direct_flat_and_nested_builder',
+);
+
+// 8h. End-to-end TestHost http.send resolves BOTH {{doc_base64:order-attachment:<uuid>}} AND multipart doc_handle!
+$e2eDocHost = TestHost::forPackage($docPkg, $docsManifest)
+    ->fakeHttp([
+        'POST https://api.vendor.example/v2/orders' => TestHost::jsonResponse(['ok' => true], 201),
+        'POST https://api.vendor.example/v2/orders/upload' => TestHost::jsonResponse(['uploaded' => true], 200),
+    ]);
+$e2eRes = $e2eDocHost->dispatch('order.submit', ['order' => ['order_id' => 'ord-e2e-doc']]);
+$e2eRes->assertKind('remote_acceptance');
+$rxHandle = $e2eRes->data()['rx']['doc_handle'];
+$coverHandle = $e2eRes->data()['cover']['doc_handle'];
+$rxBytes = (string) $e2eDocHost->documentContents($rxHandle);
+$coverBytes = (string) $e2eDocHost->documentContents($coverHandle);
+$check($e2eRes->data()['rx']['source'] === 'system_generated' && $e2eRes->data()['rx']['system_generated'] === true, 'e2e_resolve_generates_system_rx_pdf');
+$e2eDocHost->assertHttpSent('POST', 'https://api.vendor.example/v2/orders', static fn (array $call): bool => ($call['hydrated_body']['rx_base64'] ?? null) === base64_encode($rxBytes) && in_array($rxHandle, $call['document_handles'] ?? [], true));
+$e2eDocHost->assertHttpSent('POST', 'https://api.vendor.example/v2/orders/upload', static function (array $call) use ($coverHandle, $coverBytes): bool {
+    $parts = $call['hydrated_body'] ?? [];
+
+    return is_array($parts)
+        && ($parts[0]['name'] ?? null) === 'order_id'
+        && ($parts[0]['contents'] ?? null) === 'ord-e2e-doc'
+        && ($parts[1]['name'] ?? null) === 'cover_pdf'
+        && ($parts[1]['doc_handle'] ?? null) === $coverHandle
+        && ($parts[1]['filename'] ?? null) === 'cover.pdf'
+        && ($parts[1]['contents'] ?? null) === $coverBytes
+        && ($parts[1]['headers']['Content-Type'] ?? null) === 'application/pdf'
+        && in_array($coverHandle, $call['document_handles'] ?? [], true);
+});
+$assertions += 2;
 
 echo json_encode(['result' => 'passed', 'assertions' => $assertions], JSON_THROW_ON_ERROR)."\n";

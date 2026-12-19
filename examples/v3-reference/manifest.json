@@ -41,6 +41,14 @@
       "https://api.reference-pos.example"
     ]
   },
+  "documents": {
+    "prescription_pdf": "optional",
+    "allow_package_pdf_generation": true,
+    "allowed_document_roles": [
+      "order_cover_sheet"
+    ],
+    "max_documents_per_order": 2
+  },
   "webhooks": [
     {
       "key": "order_updates",
@@ -134,6 +142,7 @@
         "store_code",
         "region",
         "auto_create_patient",
+        "include_cover_sheet",
         "timezone"
       ]
     },
@@ -193,6 +202,16 @@
           "widget": "switch",
           "advanced": true,
           "help_text": "Automatically create a POS patient record before order submission when unlinked."
+        }
+      },
+      "include_cover_sheet": {
+        "type": "boolean",
+        "title": "Attach Generated Cover Sheet PDF",
+        "x_ui": {
+          "group": "workflow",
+          "widget": "switch",
+          "advanced": true,
+          "help_text": "Render an order cover sheet PDF via the UniScript host document service on submission."
         }
       },
       "timezone": {

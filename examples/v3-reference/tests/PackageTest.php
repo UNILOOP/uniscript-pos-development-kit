@@ -185,4 +185,45 @@ $actionHost->dispatch('action.invoke', ['payload' => ['external_order_reference'
     ->assertOutcomeEmitted('action.result', static fn (array $p): bool => $p['reload'] === true);
 $assertions++;
 
+// 11. Optional package-generated cover sheet PDF via $host->documents()->renderStructuredPdf() + PdfDocumentBuilder
+$coverHost = TestHost::forPackage($packageDir)
+    ->withConfig(['store_code' => 'STORE-100', 'region' => 'us-east', 'auto_create_patient' => true, 'include_cover_sheet' => true, 'timezone' => 'America/New_York'])
+    ->withVaultSecrets([
+        'api_key' => 'ref-secret-api-key-99999',
+        'webhook_signing_secret' => 'ref-hmac-signing-secret-12345',
+        'webhook_decryption_key' => '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+    ])
+    ->fakeHttp([
+        'POST https://sandbox.reference-pos.example/v2/orders' => TestHost::jsonResponse(['order_id' => 'ORD-9003'], 201),
+    ]);
+
+$coverResult = $coverHost->dispatch('order.submit', [
+    'order' => [
+        'order_id' => 'ord-uuid-cover-1',
+        'patient' => ['patient_handle' => 'pat-uuid-1', 'pos_reference_handle' => 'PAT-777', 'first_name' => 'Ada', 'last_name' => 'Lovelace', 'date_of_birth' => '1985-12-10'],
+        'medications' => [['line_key' => 'line-1', 'quantity' => 30, 'directions' => 'Take 1 daily', 'mapping' => ['vendor_product_id' => 'PROD-100']]],
+    ],
+]);
+$coverAccepted = $coverResult->firstOutcome('order.accepted');
+$coverHandle = is_array($coverAccepted) ? ($coverAccepted['transmitted_documents'][0] ?? '') : '';
+$coverBytes = $coverHandle !== '' ? $coverHost->documentContents($coverHandle) : null;
+$check(
+    is_string($coverHandle)
+    && str_starts_with($coverHandle, 'order-attachment:')
+    && is_string($coverBytes)
+    && str_starts_with($coverBytes, '%PDF-1.4')
+    && str_contains($coverBytes, 'Reference POS Order Cover Sheet')
+    && str_contains($coverBytes, '%%EOF'),
+    'v3_reference_renders_and_transmits_cover_sheet_pdf',
+);
+$coverHost->assertHttpSent('POST', 'https://sandbox.reference-pos.example/v2/orders', static function (array $call) use ($coverHandle, $coverBytes): bool {
+    $doc = $call['hydrated_body']['documents'][0] ?? null;
+
+    return is_array($doc)
+        && ($doc['filename'] ?? null) === 'order-cover-sheet.pdf'
+        && ($doc['content_base64'] ?? null) === base64_encode((string) $coverBytes)
+        && in_array($coverHandle, $call['document_handles'] ?? [], true);
+});
+$assertions++;
+
 echo json_encode(['result' => 'passed', 'assertions' => $assertions], JSON_THROW_ON_ERROR)."\n";

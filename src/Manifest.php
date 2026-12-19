@@ -48,6 +48,12 @@ final class Manifest
 
     public const array V3_CRYPTO_ALGORITHMS = ['aes-256-gcm', 'aes-256-cbc', 'aes-128-gcm', 'aes-128-cbc', 'chacha20-poly1305', 'rsa-oaep-sha256', 'rsa-oaep-sha1', 'jwe', 'sodium-secretbox', 'sodium-sealed-box', 'pgp'];
 
+    public const array V3_DOCUMENT_PRESCRIPTION_MODES = ['required', 'optional', 'none'];
+
+    public const array V3_DOCUMENT_ROLES = ['prescription_pdf', 'order_cover_sheet', 'fulfillment_packet', 'packing_slip'];
+
+    public const int V3_MAX_DOCUMENTS_PER_ORDER = 4;
+
     public static function isV3(array $manifest): bool
     {
         return ($manifest['manifest_version'] ?? null) === 3;
@@ -197,7 +203,7 @@ final class Manifest
         }
         $contract = HostContract::read();
         $required = ['manifest_version', 'package_id', 'publisher', 'integration_key', 'display_name', 'vendor_family', 'version', 'sdk_version', 'protocol_version', 'runtime', 'support'];
-        $allowed = [...$required, 'capabilities', 'events', 'egress', 'webhooks', 'entities', 'catalog', 'actions', 'schedules', 'configuration_schema', 'credential_schema', 'sender_override_schema', 'resource_schemas', 'api_permissions', 'ui', 'limits'];
+        $allowed = [...$required, 'capabilities', 'events', 'egress', 'documents', 'webhooks', 'entities', 'catalog', 'actions', 'schedules', 'configuration_schema', 'credential_schema', 'sender_override_schema', 'resource_schemas', 'api_permissions', 'ui', 'limits'];
         if (array_diff($required, array_keys($manifest)) !== [] || array_diff(array_keys($manifest), $allowed) !== []) {
             throw new InvalidArgumentException('manifest_fields');
         }
@@ -263,6 +269,9 @@ final class Manifest
         }
         if (array_key_exists('egress', $manifest)) {
             self::validateV3Egress($object->egress, $manifest['egress']);
+        }
+        if (array_key_exists('documents', $manifest)) {
+            self::validateV3Documents($object->documents, $manifest['documents']);
         }
         if (array_key_exists('webhooks', $manifest)) {
             self::validateV3Webhooks($object->webhooks, $manifest['webhooks']);
@@ -452,6 +461,43 @@ final class Manifest
         $tld = $labels[count($labels) - 1];
         if (preg_match('/\A[0-9]+\z/D', $tld) === 1 || in_array($tld, self::V3_DISALLOWED_TLDS, true)) {
             throw new InvalidArgumentException('manifest_egress_origin_invalid');
+        }
+    }
+
+    private static function validateV3Documents(mixed $object, mixed $documents): void
+    {
+        if (! $object instanceof stdClass || ! is_array($documents)) {
+            throw new InvalidArgumentException('manifest_documents');
+        }
+        $allowedKeys = ['prescription_pdf', 'allow_package_pdf_generation', 'allowed_document_roles', 'max_documents_per_order'];
+        if (array_diff(array_keys($documents), $allowedKeys) !== []) {
+            throw new InvalidArgumentException('manifest_documents');
+        }
+        if (array_key_exists('prescription_pdf', $documents)
+            && (! is_string($documents['prescription_pdf']) || ! in_array($documents['prescription_pdf'], self::V3_DOCUMENT_PRESCRIPTION_MODES, true))) {
+            throw new InvalidArgumentException('manifest_documents_prescription_pdf');
+        }
+        $allowGeneration = false;
+        if (array_key_exists('allow_package_pdf_generation', $documents)) {
+            if (! is_bool($documents['allow_package_pdf_generation'])) {
+                throw new InvalidArgumentException('manifest_documents_generation');
+            }
+            $allowGeneration = $documents['allow_package_pdf_generation'];
+        }
+        if (array_key_exists('allowed_document_roles', $documents)) {
+            $roles = $documents['allowed_document_roles'];
+            if (! self::list($roles, count(self::V3_DOCUMENT_ROLES)) || array_diff($roles, self::V3_DOCUMENT_ROLES) !== []) {
+                throw new InvalidArgumentException('manifest_documents_roles');
+            }
+            if (! $allowGeneration && $roles !== []) {
+                throw new InvalidArgumentException('manifest_documents_roles_require_generation');
+            }
+        }
+        if (array_key_exists('max_documents_per_order', $documents)) {
+            $max = $documents['max_documents_per_order'];
+            if (! is_int($max) || $max < 1 || $max > self::V3_MAX_DOCUMENTS_PER_ORDER) {
+                throw new InvalidArgumentException('manifest_documents_max_per_order');
+            }
         }
     }
 

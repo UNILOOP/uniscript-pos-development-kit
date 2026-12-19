@@ -245,6 +245,10 @@ function cliPack(array $args, string $kitRoot, bool $jsonMode): int
         echo "SHA-256:   {$review['source_sha256']}\n";
         echo "Files:     {$review['file_count']} (".implode(', ', $review['files']).")\n";
         echo 'Egress:    '.($review['egress_hosts'] !== [] ? implode(', ', $review['egress_hosts']) : 'none')."\n";
+        if (is_array($review['documents'] ?? null)) {
+            $docRoles = is_array($review['documents']['allowed_document_roles'] ?? null) ? implode(', ', $review['documents']['allowed_document_roles']) : 'none';
+            echo 'Documents: prescription_pdf='.($review['documents']['prescription_pdf'] ?? 'none').', generate='.(($review['documents']['allow_package_pdf_generation'] ?? false) ? 'true' : 'false').' (roles: '.($docRoles !== '' ? $docRoles : 'none').")\n";
+        }
         echo 'Webhooks:  '.($review['webhooks'] !== [] ? implode(', ', $review['webhooks']) : 'none')."\n";
         echo 'Entities:  '.($review['entities'] !== [] ? implode(', ', $review['entities']) : 'none').($review['phi_entity_badge'] ? ' [HIGH PHI: patient]' : '')."\n";
         echo 'UI Tier:   '.$review['ui_profile'].' ('.count($review['ui_slots'])." slots)\n";
@@ -298,6 +302,7 @@ function buildReviewSummary(array $manifest, array $packInfo, string $outputPath
         'files' => $packInfo['files'] ?? [],
         'events' => $manifest['events'] ?? array_column($manifest['operations'] ?? [], 'key'),
         'egress_hosts' => $egressOrigins,
+        'documents' => $manifest['documents'] ?? null,
         'webhooks' => $webhooks,
         'entities' => $entities,
         'phi_entity_badge' => isset($manifest['entities']['patient']),

@@ -7,6 +7,7 @@ namespace UniScript\PosSdk;
 use UniScript\Integration\Invocation;
 use UniScript\Integration\Services;
 use UniScript\PosSdk\Client\CryptoClient;
+use UniScript\PosSdk\Client\DocumentsClient;
 use UniScript\PosSdk\Client\HttpClient;
 use UniScript\PosSdk\Client\ResourcesClient;
 use UniScript\PosSdk\Client\StorageClient;
@@ -22,6 +23,8 @@ final class Host
 
     private readonly StorageClient $storage;
 
+    private readonly DocumentsClient $documents;
+
     /** @var list<Outcome> */
     private array $emitted = [];
 
@@ -34,6 +37,7 @@ final class Host
         $this->crypto = new CryptoClient($services);
         $this->resources = new ResourcesClient($services);
         $this->storage = new StorageClient($services);
+        $this->documents = new DocumentsClient($services);
     }
 
     public function http(): HttpClient
@@ -54,6 +58,11 @@ final class Host
     public function storage(): StorageClient
     {
         return $this->storage;
+    }
+
+    public function documents(): DocumentsClient
+    {
+        return $this->documents;
     }
 
     /** Emit one or more standardized outcomes (collected into Protocol v2 Result and optionally forwarded via commands.emit). */

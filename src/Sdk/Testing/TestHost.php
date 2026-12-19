@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace UniScript\PosSdk\Testing;
 
 use BadMethodCallException;
+use DOMDocument;
+use DOMElement;
 use InvalidArgumentException;
 use RuntimeException;
 use UniScript\Integration\Invocation;
@@ -13,7 +15,9 @@ use UniScript\Integration\Platform;
 use UniScript\Integration\Result;
 use UniScript\Integration\Runtime;
 use UniScript\Integration\ScopedServices;
+use UniScript\PosSdk\Client\DocumentsClient;
 use UniScript\PosSdk\Package;
+use UniScript\PosSdk\Support\PdfDocumentBuilder;
 
 /**
  * Plain-PHP in-process TestHost for instant POS SDK v2 testing with ZERO Docker required.
@@ -46,6 +50,14 @@ use UniScript\PosSdk\Package;
  * @method self withActorPermissions(array $permissions)
  * @method static self withReferences(array $references)
  * @method self withReferences(array $references)
+ * @method static self withManifest(array $manifest)
+ * @method self withManifest(array $manifest)
+ * @method static self withPrescriptionPdf(string $contents = "%PDF-1.4\n% synthetic sender prescription\n%%EOF\n", string $source = 'sender_supplied', ?string $attachmentUuid = null, string $filename = 'prescription.pdf')
+ * @method self withPrescriptionPdf(string $contents = "%PDF-1.4\n% synthetic sender prescription\n%%EOF\n", string $source = 'sender_supplied', ?string $attachmentUuid = null, string $filename = 'prescription.pdf')
+ * @method static self withControlledSubstance(bool $controlled = true)
+ * @method self withControlledSubstance(bool $controlled = true)
+ * @method static self withNonPrescriptionOrder(bool $nonPrescription = true)
+ * @method self withNonPrescriptionOrder(bool $nonPrescription = true)
  */
 final class TestHost
 {
@@ -67,6 +79,20 @@ final class TestHost
 
     /** @var array<string, string> */
     private array $documents = [];
+
+    /** @var array<string, array{attachment_uuid: string, source: string, filename: string, content_type: string}> */
+    private array $documentMeta = [];
+
+    private ?string $prescriptionPdfHandle = null;
+
+    private bool $hasSenderSuppliedPrescriptionPdf = false;
+
+    private bool $controlledSubstance = false;
+
+    private bool $nonPrescriptionOrder = false;
+
+    /** @var array<string, array<string, array<string, mixed>>> */
+    private array $renderedDocuments = [];
 
     /** @var array<string, string> */
     private array $references = [];
@@ -119,6 +145,10 @@ final class TestHost
         'withRequestBudget' => 'applyRequestBudget',
         'withActorPermissions' => 'applyActorPermissions',
         'withReferences' => 'applyReferences',
+        'withManifest' => 'applyManifest',
+        'withPrescriptionPdf' => 'applyPrescriptionPdf',
+        'withControlledSubstance' => 'applyControlledSubstance',
+        'withNonPrescriptionOrder' => 'applyNonPrescriptionOrder',
     ];
 
     public static function create(Package|string|null $package = null, ?array $manifest = null): self
@@ -353,6 +383,28 @@ final class TestHost
         return $this->storage[$key]['value'] ?? null;
     }
 
+    public function documentContents(string $docHandle): ?string
+    {
+        try {
+            return $this->resolveStoredDocument($docHandle)['contents'];
+        } catch (RuntimeException) {
+            return null;
+        }
+    }
+
+    /** @return list<array<string, mixed>> */
+    public function renderedDocuments(): array
+    {
+        $all = [];
+        foreach ($this->renderedDocuments as $orderDocs) {
+            foreach ($orderDocs as $doc) {
+                $all[] = $doc;
+            }
+        }
+
+        return $all;
+    }
+
     public function resetRecordedCalls(): self
     {
         $this->httpCalls = [];
@@ -447,10 +499,79 @@ final class TestHost
         $this->senderOverride = $override;
     }
 
-    /** @param array<string, string> $documents */
+    /** @param array<string, string|array<string, mixed>> $documents */
     private function applyDocuments(array $documents): void
     {
-        $this->documents = [...$this->documents, ...$documents];
+        foreach ($documents as $handle => $entry) {
+            $key = (string) $handle;
+            if (is_array($entry)) {
+                $contents = (string) ($entry['contents'] ?? '');
+                $source = (string) ($entry['source'] ?? 'sender_supplied');
+                $filename = (string) ($entry['filename'] ?? 'document.pdf');
+                $contentType = (string) ($entry['content_type'] ?? 'application/pdf');
+                $uuid = isset($entry['attachment_uuid']) && is_string($entry['attachment_uuid'])
+                    ? $entry['attachment_uuid']
+                    : self::extractAttachmentUuid($key);
+                $this->documents[$key] = $contents;
+                $this->documentMeta[$key] = [
+                    'attachment_uuid' => $uuid,
+                    'source' => $source,
+                    'filename' => $filename,
+                    'content_type' => $contentType,
+                ];
+                if (($entry['prescription_pdf'] ?? false) === true) {
+                    $this->prescriptionPdfHandle = $key;
+                    $this->hasSenderSuppliedPrescriptionPdf = $source === 'sender_supplied';
+                }
+
+                continue;
+            }
+            $this->documents[$key] = (string) $entry;
+            $this->documentMeta[$key] = [
+                'attachment_uuid' => self::extractAttachmentUuid($key),
+                'source' => 'sender_supplied',
+                'filename' => 'document.pdf',
+                'content_type' => 'application/pdf',
+            ];
+        }
+    }
+
+    /** @param array<string, mixed> $manifest */
+    private function applyManifest(array $manifest): void
+    {
+        $this->manifest = $manifest;
+    }
+
+    private function applyPrescriptionPdf(
+        string $contents = "%PDF-1.4\n% synthetic sender prescription\n%%EOF\n",
+        string $source = 'sender_supplied',
+        ?string $attachmentUuid = null,
+        string $filename = 'prescription.pdf',
+    ): void {
+        if (! in_array($source, ['sender_supplied', 'system_generated', 'package_generated'], true)) {
+            throw new InvalidArgumentException('invalid_prescription_pdf_source');
+        }
+        $uuid = $attachmentUuid ?? self::deterministicUuid('test-rx-pdf|'.$source.'|'.hash('sha256', $contents));
+        $handle = DocumentsClient::HANDLE_PREFIX.$uuid;
+        $this->documents[$handle] = $contents;
+        $this->documentMeta[$handle] = [
+            'attachment_uuid' => $uuid,
+            'source' => $source,
+            'filename' => $filename,
+            'content_type' => 'application/pdf',
+        ];
+        $this->prescriptionPdfHandle = $handle;
+        $this->hasSenderSuppliedPrescriptionPdf = $source === 'sender_supplied';
+    }
+
+    private function applyControlledSubstance(bool $controlled = true): void
+    {
+        $this->controlledSubstance = $controlled;
+    }
+
+    private function applyNonPrescriptionOrder(bool $nonPrescription = true): void
+    {
+        $this->nonPrescriptionOrder = $nonPrescription;
     }
 
     /** @param array<string, string> $references */
@@ -519,6 +640,8 @@ final class TestHost
             'storage.put' => $this->handleStoragePut($args),
             'storage.delete' => $this->handleStorageDelete($args),
             'commands.emit' => ['accepted' => true, 'count' => count($args['outcomes'] ?? [])],
+            'documents.resolve_prescription_pdf' => $this->handleResolvePrescriptionPdf($args, $invocation),
+            'documents.render_pdf' => $this->handleRenderPdf($args, $invocation),
             default => throw new RuntimeException('unsupported_test_service:'.$key),
         };
     }
@@ -535,15 +658,18 @@ final class TestHost
             return $this->idempotentSteps[$stepCacheKey];
         }
 
-        $hydratedUrl = $this->hydrateValue($url);
-        $query = isset($args['query']) && is_array($args['query']) ? $this->hydrateValue($args['query']) : [];
+        $transmittedDocuments = [];
+        $hydratedUrl = $this->hydrateValue($url, $transmittedDocuments);
+        $query = isset($args['query']) && is_array($args['query']) ? $this->hydrateValue($args['query'], $transmittedDocuments) : [];
         if ($query !== []) {
             $hydratedUrl .= (str_contains($hydratedUrl, '?') ? '&' : '?').http_build_query($query);
         }
         $headers = isset($args['headers']) && is_array($args['headers']) ? $args['headers'] : [];
-        $hydratedHeaders = $this->hydrateValue($headers);
+        $hydratedHeaders = $this->hydrateValue($headers, $transmittedDocuments);
         $body = $args['body'] ?? ($args['multipart'] ?? null);
-        $hydratedBody = $this->hydrateValue($body);
+        $hydratedBody = isset($args['multipart']) && is_array($args['multipart'])
+            ? $this->hydrateMultipart($args['multipart'], $transmittedDocuments)
+            : $this->hydrateValue($body, $transmittedDocuments);
         $attemptId = 'attempt-'.(++$this->attemptSequence);
 
         $record = [
@@ -557,6 +683,7 @@ final class TestHost
             'content_type' => $args['content_type'] ?? null,
             'body' => $body,
             'hydrated_body' => $hydratedBody,
+            'document_handles' => array_values(array_unique($transmittedDocuments)),
             'mutating' => $mutating,
             'idempotency_step' => $step,
         ];
@@ -932,6 +1059,253 @@ final class TestHost
         return ['deleted' => true];
     }
 
+    /** @param array<string, mixed> $args @return array<string, mixed> */
+    private function handleResolvePrescriptionPdf(array $args, Invocation $invocation): array
+    {
+        if (array_diff(array_keys($args), ['generate_if_missing']) !== []) {
+            throw new RuntimeException('package_document_arguments_invalid');
+        }
+        $generateIfMissing = $args['generate_if_missing'] ?? false;
+        if (! is_bool($generateIfMissing)) {
+            throw new RuntimeException('package_document_arguments_invalid');
+        }
+
+        if ($this->prescriptionPdfHandle !== null && isset($this->documents[$this->prescriptionPdfHandle])) {
+            $handle = $this->prescriptionPdfHandle;
+            $contents = $this->documents[$handle];
+            if (! str_starts_with($contents, '%PDF-')) {
+                throw new RuntimeException('package_document_unavailable');
+            }
+            $meta = $this->documentMeta[$handle] ?? [
+                'attachment_uuid' => self::extractAttachmentUuid($handle),
+                'source' => 'sender_supplied',
+            ];
+            $source = $meta['source'];
+
+            return [
+                'doc_handle' => $handle,
+                'attachment_uuid' => $meta['attachment_uuid'],
+                'sha256' => hash('sha256', $contents),
+                'bytes' => strlen($contents),
+                'source' => $source,
+                'system_generated' => $source !== 'sender_supplied',
+            ];
+        }
+
+        if ($generateIfMissing) {
+            if ($this->controlledSubstance) {
+                throw new RuntimeException('package_pdf_controlled_substance_refused');
+            }
+
+            $orderScope = self::resolveOrderScope($invocation);
+            $uuid = self::deterministicUuid('test-system-rx-pdf|'.$orderScope);
+            $handle = DocumentsClient::HANDLE_PREFIX.$uuid;
+            $lines = ['System Generated Prescription PDF', 'Order Scope: '.$orderScope];
+            if ($this->nonPrescriptionOrder) {
+                array_unshift($lines, 'SYSTEM-GENERATED ORDER SUMMARY - NOT PRESCRIBER-SIGNED');
+            }
+            $contents = self::buildSyntheticPdf($lines);
+            $this->documents[$handle] = $contents;
+            $this->documentMeta[$handle] = [
+                'attachment_uuid' => $uuid,
+                'source' => 'system_generated',
+                'filename' => 'system-prescription.pdf',
+                'content_type' => 'application/pdf',
+            ];
+            $this->prescriptionPdfHandle = $handle;
+
+            return [
+                'doc_handle' => $handle,
+                'attachment_uuid' => $uuid,
+                'sha256' => hash('sha256', $contents),
+                'bytes' => strlen($contents),
+                'source' => 'system_generated',
+                'system_generated' => true,
+            ];
+        }
+
+        throw new RuntimeException('package_prescription_pdf_unavailable');
+    }
+
+    /** @param array<string, mixed> $args @return array<string, mixed> */
+    private function handleRenderPdf(array $args, Invocation $invocation): array
+    {
+        $documentsManifest = is_array($this->manifest['documents'] ?? null) ? $this->manifest['documents'] : null;
+        $allowedRoles = is_array($documentsManifest) ? ($documentsManifest['allowed_document_roles'] ?? []) : [];
+
+        if (! is_array($documentsManifest)
+            || ($documentsManifest['allow_package_pdf_generation'] ?? false) !== true
+            || ! is_array($allowedRoles)) {
+            throw new RuntimeException('package_pdf_generation_not_permitted');
+        }
+
+        $documentRole = $args['document_role'] ?? null;
+        if (! is_string($documentRole)
+            || ! in_array($documentRole, Manifest::V3_DOCUMENT_ROLES, true)
+            || ! in_array($documentRole, $allowedRoles, true)) {
+            throw new RuntimeException('package_pdf_role_not_allowed');
+        }
+
+        $documentKey = $args['document_key'] ?? $documentRole;
+        if (! is_string($documentKey) || preg_match('/\A[a-z][a-z0-9._:-]{0,63}\z/D', $documentKey) !== 1) {
+            throw new RuntimeException('package_pdf_document_key_invalid');
+        }
+
+        $mode = $args['mode'] ?? null;
+        if (! in_array($mode, ['structured', 'html'], true)) {
+            throw new RuntimeException('package_pdf_mode_invalid');
+        }
+
+        $summaryLines = [];
+        if ($mode === 'structured') {
+            try {
+                $validated = PdfDocumentBuilder::validateRenderArguments($args);
+            } catch (InvalidArgumentException $exception) {
+                throw new RuntimeException($exception->getMessage(), previous: $exception);
+            }
+            $paper = $validated['paper'];
+            $orientation = $validated['orientation'];
+            $summaryLines[] = $validated['title'];
+            if ($validated['subtitle'] !== null) {
+                $summaryLines[] = $validated['subtitle'];
+            }
+            if ($validated['banner'] !== null) {
+                $summaryLines[] = $validated['banner'];
+            }
+            foreach ($validated['metadata'] as $pair) {
+                $summaryLines[] = $pair['label'].': '.$pair['value'];
+            }
+            foreach ($validated['sections'] as $section) {
+                if ($section['heading'] !== null) {
+                    $summaryLines[] = $section['heading'];
+                }
+                foreach ($section['key_values'] as $pair) {
+                    $summaryLines[] = $pair['label'].': '.$pair['value'];
+                }
+                foreach ($section['paragraphs'] as $paragraph) {
+                    $summaryLines[] = $paragraph;
+                }
+                if ($section['table'] !== null) {
+                    $summaryLines[] = implode(' | ', $section['table']['columns']);
+                    foreach ($section['table']['rows'] as $row) {
+                        $summaryLines[] = implode(' | ', $row);
+                    }
+                }
+            }
+            foreach ($validated['notes'] as $note) {
+                $summaryLines[] = 'Note: '.$note;
+            }
+            if ($validated['footer'] !== null) {
+                $summaryLines[] = $validated['footer'];
+            }
+        } else {
+            if (array_diff(array_keys($args), ['mode', 'document_role', 'document_key', 'paper', 'orientation', 'html']) !== []) {
+                throw new RuntimeException('package_pdf_arguments_invalid');
+            }
+            $paper = $args['paper'] ?? 'letter';
+            $orientation = $args['orientation'] ?? 'portrait';
+            if (! is_string($paper) || ! in_array($paper, PdfDocumentBuilder::PAPERS, true)) {
+                throw new RuntimeException('package_pdf_layout_invalid');
+            }
+            if (! is_string($orientation) || ! in_array($orientation, PdfDocumentBuilder::ORIENTATIONS, true)) {
+                throw new RuntimeException('package_pdf_layout_invalid');
+            }
+            $html = $args['html'] ?? null;
+            if (! is_string($html) || trim($html) === '') {
+                throw new RuntimeException('package_pdf_html_required');
+            }
+            if (strlen($html) > PdfDocumentBuilder::MAX_INPUT_BYTES) {
+                throw new RuntimeException('package_pdf_input_too_large');
+            }
+            $sanitizedText = self::assertAndSummarizeSafeHtml($html);
+            $summaryLines[] = $sanitizedText;
+        }
+
+        $requireNonPrescriptionBanner = false;
+        if ($documentRole === 'prescription_pdf') {
+            if ($this->controlledSubstance) {
+                throw new RuntimeException('package_pdf_controlled_substance_refused');
+            }
+            if ($this->hasSenderSuppliedPrescriptionPdf) {
+                throw new RuntimeException('package_pdf_supplied_document_exists');
+            }
+            $requireNonPrescriptionBanner = $this->nonPrescriptionOrder;
+        }
+
+        $orderScope = self::resolveOrderScope($invocation);
+        if (isset($this->renderedDocuments[$orderScope][$documentKey])) {
+            $existing = $this->renderedDocuments[$orderScope][$documentKey];
+            if ($existing['document_role'] !== $documentRole) {
+                throw new RuntimeException('package_pdf_document_key_conflict');
+            }
+
+            return [
+                'doc_handle' => $existing['doc_handle'],
+                'attachment_uuid' => $existing['attachment_uuid'],
+                'sha256' => $existing['sha256'],
+                'bytes' => $existing['bytes'],
+                'document_role' => $existing['document_role'],
+                'document_key' => $existing['document_key'],
+                'reused' => true,
+            ];
+        }
+
+        $maxDocs = is_int($documentsManifest['max_documents_per_order'] ?? null)
+            ? min(Manifest::V3_MAX_DOCUMENTS_PER_ORDER, max(1, $documentsManifest['max_documents_per_order']))
+            : Manifest::V3_MAX_DOCUMENTS_PER_ORDER;
+        $existingCount = count($this->renderedDocuments[$orderScope] ?? []);
+        if ($existingCount >= $maxDocs) {
+            throw new RuntimeException('package_pdf_limit_exceeded');
+        }
+
+        if ($requireNonPrescriptionBanner) {
+            array_unshift($summaryLines, 'SYSTEM-GENERATED ORDER SUMMARY - NOT PRESCRIBER-SIGNED');
+        }
+        $summaryLines[] = 'Role: '.$documentRole.' | Key: '.$documentKey.' | Layout: '.$paper.'/'.$orientation;
+
+        $uuid = self::deterministicUuid('test-package-pdf|'.$orderScope.'|'.$documentKey);
+        $handle = DocumentsClient::HANDLE_PREFIX.$uuid;
+        $contents = self::buildSyntheticPdf($summaryLines);
+        $sha256 = hash('sha256', $contents);
+        $bytes = strlen($contents);
+
+        $this->documents[$handle] = $contents;
+        $this->documentMeta[$handle] = [
+            'attachment_uuid' => $uuid,
+            'source' => 'package_generated',
+            'filename' => 'package-'.$documentRole.'.pdf',
+            'content_type' => 'application/pdf',
+        ];
+        if ($documentRole === 'prescription_pdf' && $this->prescriptionPdfHandle === null) {
+            $this->prescriptionPdfHandle = $handle;
+        }
+
+        $this->renderedDocuments[$orderScope][$documentKey] = [
+            'order_scope' => $orderScope,
+            'doc_handle' => $handle,
+            'attachment_uuid' => $uuid,
+            'sha256' => $sha256,
+            'bytes' => $bytes,
+            'document_role' => $documentRole,
+            'document_key' => $documentKey,
+            'mode' => $mode,
+            'paper' => $paper,
+            'orientation' => $orientation,
+            'mandatory_non_prescription_banner' => $requireNonPrescriptionBanner,
+            'contents' => $contents,
+        ];
+
+        return [
+            'doc_handle' => $handle,
+            'attachment_uuid' => $uuid,
+            'sha256' => $sha256,
+            'bytes' => $bytes,
+            'document_role' => $documentRole,
+            'document_key' => $documentKey,
+            'reused' => false,
+        ];
+    }
+
     /** @param array<string, mixed> $request @return array<string, mixed> */
     private function resolveFakeHttpResponse(array $request): array
     {
@@ -997,12 +1371,13 @@ final class TestHost
         return preg_match($regex, $url) === 1;
     }
 
-    private function hydrateValue(mixed $value): mixed
+    /** @param list<string> $transmittedDocuments */
+    private function hydrateValue(mixed $value, array &$transmittedDocuments = []): mixed
     {
         if (is_array($value)) {
             $out = [];
             foreach ($value as $k => $v) {
-                $out[$k] = $this->hydrateValue($v);
+                $out[$k] = $this->hydrateValue($v, $transmittedDocuments);
             }
 
             return $out;
@@ -1011,7 +1386,7 @@ final class TestHost
             return $value;
         }
 
-        return (string) preg_replace_callback('/\{\{([a-z0-9_]+)(?:([.:])([^}]+))?\}\}/', function (array $m): string {
+        return (string) preg_replace_callback('/\{\{([a-z0-9_]+)(?:([.:])([^}]+))?\}\}/', function (array $m) use (&$transmittedDocuments): string {
             $kind = $m[1];
             $arg = $m[3] ?? '';
 
@@ -1019,7 +1394,7 @@ final class TestHost
                 'vault' => $this->vaultSecrets[$arg] ?? throw new RuntimeException('missing_vault_secret:'.$arg),
                 'vault_basic' => $this->hydrateBasic($arg),
                 'token' => $this->tokens[$arg]['value'] ?? throw new RuntimeException('missing_token_handle:'.$arg),
-                'doc_base64' => base64_encode($this->documents[$arg] ?? throw new RuntimeException('missing_document_handle:'.$arg)),
+                'doc_base64' => $this->hydrateDocBase64($arg, $transmittedDocuments),
                 'ref' => $this->references[$arg] ?? $arg,
                 'webhook_url' => (string) ($this->webhookEndpoints[$arg]['url'] ?? 'https://webhooks.uniscript.test/package-webhooks/'.$arg),
                 'webhook_secret' => (string) ($this->webhookEndpoints[$arg]['secret'] ?? $this->vaultSecrets['webhook_signing_secret'] ?? throw new RuntimeException('missing_webhook_secret:'.$arg)),
@@ -1027,6 +1402,274 @@ final class TestHost
                 default => $m[0],
             };
         }, $value);
+    }
+
+    /**
+     * @param  array<int|string, mixed>  $parts
+     * @param  list<string>  $transmittedDocuments
+     * @return list<mixed>
+     */
+    private function hydrateMultipart(array $parts, array &$transmittedDocuments): array
+    {
+        $hydrated = [];
+        foreach ($parts as $part) {
+            if (! is_array($part)) {
+                $hydrated[] = $this->hydrateValue($part, $transmittedDocuments);
+
+                continue;
+            }
+            $entry = ['name' => (string) ($part['name'] ?? '')];
+            $partHeaders = isset($part['headers']) && is_array($part['headers'])
+                ? $this->hydrateValue($part['headers'], $transmittedDocuments)
+                : [];
+
+            if (isset($part['doc_handle']) && is_string($part['doc_handle'])) {
+                $doc = $this->resolveStoredDocument($part['doc_handle']);
+                $transmittedDocuments[] = $part['doc_handle'];
+                $entry['doc_handle'] = $part['doc_handle'];
+                $entry['contents'] = $doc['contents'];
+                $entry['filename'] = (string) ($part['filename'] ?? $doc['filename']);
+                $contentType = (string) ($part['content_type'] ?? $doc['content_type']);
+                $entry['content_type'] = $contentType;
+                $partHeaders = ['Content-Type' => $contentType, ...$partHeaders];
+            } else {
+                $entry['contents'] = (string) $this->hydrateValue((string) ($part['contents'] ?? ''), $transmittedDocuments);
+                if (isset($part['filename']) && is_string($part['filename']) && $part['filename'] !== '') {
+                    $entry['filename'] = $part['filename'];
+                }
+                if (isset($part['content_type']) && is_string($part['content_type']) && $part['content_type'] !== '') {
+                    $entry['content_type'] = $part['content_type'];
+                    $partHeaders = ['Content-Type' => $part['content_type'], ...$partHeaders];
+                }
+            }
+
+            if ($partHeaders !== []) {
+                $entry['headers'] = $partHeaders;
+            }
+            $hydrated[] = $entry;
+        }
+
+        return $hydrated;
+    }
+
+    /** @param list<string> $transmittedDocuments */
+    private function hydrateDocBase64(string $handle, array &$transmittedDocuments): string
+    {
+        $doc = $this->resolveStoredDocument($handle);
+        $transmittedDocuments[] = $handle;
+
+        return base64_encode($doc['contents']);
+    }
+
+    /** @return array{contents: string, filename: string, content_type: string} */
+    private function resolveStoredDocument(string $handle): array
+    {
+        $candidates = [$handle];
+        if (str_starts_with($handle, DocumentsClient::HANDLE_PREFIX)) {
+            $candidates[] = substr($handle, strlen(DocumentsClient::HANDLE_PREFIX));
+        } else {
+            $candidates[] = DocumentsClient::HANDLE_PREFIX.$handle;
+        }
+
+        foreach ($candidates as $candidate) {
+            if (array_key_exists($candidate, $this->documents)) {
+                $meta = $this->documentMeta[$candidate] ?? null;
+
+                return [
+                    'contents' => $this->documents[$candidate],
+                    'filename' => $meta['filename'] ?? 'document.pdf',
+                    'content_type' => $meta['content_type'] ?? 'application/pdf',
+                ];
+            }
+        }
+
+        throw new RuntimeException('missing_document_handle:'.$handle);
+    }
+
+    private static function resolveOrderScope(Invocation $invocation): string
+    {
+        $input = $invocation->input();
+        $order = is_array($input['order'] ?? null) ? $input['order'] : [];
+        $orderId = (string) ($order['order_id'] ?? $order['uuid'] ?? $input['order_id'] ?? $invocation->envelope['connection_id'] ?? 'default-order');
+        $routeVersion = (string) ($invocation->envelope['routing_revision'] ?? '1');
+
+        return $orderId.'|'.$routeVersion;
+    }
+
+    private static function extractAttachmentUuid(string $handle): string
+    {
+        if (str_starts_with($handle, DocumentsClient::HANDLE_PREFIX)) {
+            return substr($handle, strlen(DocumentsClient::HANDLE_PREFIX));
+        }
+
+        return $handle;
+    }
+
+    private static function deterministicUuid(string $seed): string
+    {
+        $hex = hash('sha256', $seed);
+
+        return sprintf(
+            '%s-%s-4%s-8%s-%s',
+            substr($hex, 0, 8),
+            substr($hex, 8, 4),
+            substr($hex, 13, 3),
+            substr($hex, 17, 3),
+            substr($hex, 20, 12),
+        );
+    }
+
+    /** @param list<string> $lines */
+    private static function buildSyntheticPdf(array $lines): string
+    {
+        $sanitizedLines = [];
+        foreach ($lines as $line) {
+            $clean = preg_replace('/[^\x20-\x7E]/', ' ', $line) ?? '';
+            $clean = trim(preg_replace('/\s+/', ' ', $clean) ?? '');
+            if ($clean !== '') {
+                $sanitizedLines[] = str_replace(['\\', '(', ')'], ['\\\\', '\\(', '\\)'], substr($clean, 0, 200));
+            }
+        }
+        if ($sanitizedLines === []) {
+            $sanitizedLines[] = 'UniScript Synthetic Document';
+        }
+        $streamLines = ['BT', '/F1 11 Tf', '50 750 Td'];
+        foreach ($sanitizedLines as $idx => $escaped) {
+            if ($idx > 0) {
+                $streamLines[] = '0 -14 Td';
+            }
+            $streamLines[] = '('.$escaped.') Tj';
+        }
+        $streamLines[] = 'ET';
+        $stream = implode("\n", $streamLines);
+
+        return "%PDF-1.4\n"
+            ."1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n"
+            ."2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n"
+            ."3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >> endobj\n"
+            .'4 0 obj << /Length '.strlen($stream)." >> stream\n".$stream."\nendstream endobj\n"
+            ."5 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj\n"
+            ."%%EOF\n";
+    }
+
+    private static function assertAndSummarizeSafeHtml(string $html): string
+    {
+        if (str_contains($html, "\0") || str_contains($html, '<?')) {
+            throw new RuntimeException('package_pdf_unsafe_html');
+        }
+        $dangerousPatterns = [
+            '/<\s*(?:script|iframe|object|embed|link|meta|base|form|input|textarea|select|button|audio|video|svg|math|applet|frame|frameset|img)\b/i',
+            '/\b(?:javascript|vbscript)\s*:/i',
+            '/\bon[a-z]+\s*=/i',
+            '/@\s*import\b/i',
+            '/url\s*\(\s*[\'"]?\s*(?:https?:|file:|ftp:|php:|phar:|data:|\/\/)/i',
+            '/\bfile:\/\//i',
+            '/expression\s*\(/i',
+            '/-moz-binding\b/i',
+        ];
+        foreach ($dangerousPatterns as $pattern) {
+            if (preg_match($pattern, $html) === 1) {
+                throw new RuntimeException('package_pdf_unsafe_html');
+            }
+        }
+
+        $allowedTags = [
+            'html', 'head', 'body', 'style',
+            'div', 'span', 'p', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
+            'table', 'thead', 'tbody', 'tfoot', 'tr', 'th', 'td',
+            'ul', 'ol', 'li',
+            'strong', 'b', 'em', 'i', 'u', 'small', 'br', 'hr',
+            'section', 'header', 'footer', 'article', 'main',
+            'dl', 'dt', 'dd', 'pre', 'code', 'blockquote',
+            'caption', 'colgroup', 'col',
+        ];
+        $allowedAttrs = [
+            'class', 'id', 'style', 'colspan', 'rowspan', 'scope',
+            'align', 'valign', 'width', 'height', 'cellpadding', 'cellspacing', 'border',
+            'lang', 'dir',
+        ];
+
+        $previousErrors = libxml_use_internal_errors(true);
+        try {
+            $dom = new DOMDocument('1.0', 'UTF-8');
+            $withoutDoctype = preg_replace('/\A\s*<!DOCTYPE\s+html\s*>/i', '', $html);
+            $source = is_string($withoutDoctype) ? $withoutDoctype : $html;
+            $wrapped = preg_match('/<\s*html\b/i', $source) === 1 ? $source : '<html><body>'.$source.'</body></html>';
+            if (! $dom->loadHTML('<?xml encoding="UTF-8">'.$wrapped, LIBXML_NONET | LIBXML_NOERROR | LIBXML_NOWARNING) || ! $dom->documentElement instanceof DOMElement) {
+                throw new RuntimeException('package_pdf_unsafe_html');
+            }
+            $nodes = $dom->getElementsByTagName('*');
+            foreach ($nodes as $node) {
+                $tag = strtolower($node->tagName);
+                if (! in_array($tag, $allowedTags, true)) {
+                    throw new RuntimeException('package_pdf_unsafe_html');
+                }
+                if ($tag === 'style') {
+                    self::assertSafeCss($node->textContent);
+                }
+                if ($node->hasAttributes()) {
+                    foreach ($node->attributes as $attr) {
+                        $attrName = strtolower($attr->name);
+                        if (str_starts_with($attrName, 'on') || ! in_array($attrName, $allowedAttrs, true)) {
+                            throw new RuntimeException('package_pdf_unsafe_html');
+                        }
+                        if ($attrName === 'style') {
+                            self::assertSafeCss($attr->value);
+                        }
+                    }
+                }
+            }
+        } finally {
+            libxml_clear_errors();
+            libxml_use_internal_errors($previousErrors);
+        }
+
+        $text = trim(preg_replace('/\s+/', ' ', strip_tags($html)) ?? '');
+
+        return $text !== '' ? substr($text, 0, 200) : 'Sanitized HTML Document';
+    }
+
+    private static function assertSafeCss(string $css): void
+    {
+        if (str_contains($css, "\0")) {
+            throw new RuntimeException('package_pdf_unsafe_html');
+        }
+        $withoutComments = preg_replace('/\/\*.*?\*\//s', '', $css);
+        $cleaned = is_string($withoutComments) ? $withoutComments : $css;
+        $normalized = preg_replace_callback(
+            '/\\\\([0-9a-fA-F]{1,6})\s?/',
+            static function (array $match): string {
+                $codePoint = (int) hexdec($match[1]);
+                if ($codePoint <= 0 || $codePoint > 0x10FFFF) {
+                    return '';
+                }
+
+                return mb_chr($codePoint, 'UTF-8') ?: '';
+            },
+            $cleaned,
+        );
+        $normalized = is_string($normalized) ? $normalized : $cleaned;
+        $normalized = preg_replace('/\\\\([^\r\n\f0-9a-fA-F])/', '$1', $normalized) ?? $normalized;
+        if (str_contains($normalized, '<')) {
+            throw new RuntimeException('package_pdf_unsafe_html');
+        }
+        foreach ([
+            '/@\s*import\b/i',
+            '/@\s*font-face\b/i',
+            '/url\s*\(/i',
+            '/expression\s*\(/i',
+            '/-moz-binding\b/i',
+            '/behavior\s*:/i',
+            '/javascript\s*:/i',
+            '/vbscript\s*:/i',
+            '/file\s*:/i',
+            '/<\s*\/?\s*style\b/i',
+            '/uniscript-mandatory-banner/i',
+        ] as $pattern) {
+            if (preg_match($pattern, $normalized) === 1) {
+                throw new RuntimeException('package_pdf_unsafe_html');
+            }
+        }
     }
 
     private function hydrateBasic(string $spec): string

@@ -33,6 +33,7 @@ use UniScript\PosSdk\Outcomes\UiProjections;
 use UniScript\PosSdk\Outcomes\WebhookAuthenticated;
 use UniScript\PosSdk\Package;
 use UniScript\PosSdk\Support\DateHelper;
+use UniScript\PosSdk\Support\PdfDocumentBuilder;
 use UniScript\PosSdk\Support\SafeErrorBuilder;
 use UniScript\PosSdk\Support\UiBuilder;
 
@@ -63,7 +64,7 @@ return Package::define()
             return Result::v2('validation_rejection', 'configuration.invalid', [], [['path' => 'config', 'reason_code' => 'configuration.object_required']]);
         }
         $errors = SafeErrorBuilder::make();
-        $allowed = ['store_code', 'region', 'auto_create_patient', 'timezone'];
+        $allowed = ['store_code', 'region', 'auto_create_patient', 'include_cover_sheet', 'timezone'];
         foreach (array_keys($config) as $key) {
             if (! in_array($key, $allowed, true)) {
                 $errors->field('config.'.$key, 'field.unexpected');
@@ -79,6 +80,9 @@ return Package::define()
         }
         if (array_key_exists('auto_create_patient', $config) && ! is_bool($config['auto_create_patient'])) {
             $errors->field('config.auto_create_patient', 'field.invalid');
+        }
+        if (array_key_exists('include_cover_sheet', $config) && ! is_bool($config['include_cover_sheet'])) {
+            $errors->field('config.include_cover_sheet', 'field.invalid');
         }
         if (array_key_exists('timezone', $config) && (! is_string($config['timezone']) || ! DateHelper::isValidTimezone($config['timezone']))) {
             $errors->field('config.timezone', 'field.invalid_timezone');
@@ -216,6 +220,39 @@ return Package::define()
                     'content_base64' => '{{doc_base64:'.$doc['doc_handle'].'}}',
                 ];
             }
+        }
+
+        if ($host->config('include_cover_sheet', false) === true) {
+            $coverSheet = PdfDocumentBuilder::make('Reference POS Order Cover Sheet')
+                ->subtitle('Store '.SafeErrorBuilder::sanitizeText((string) $host->config('store_code', ''), 40))
+                ->metadata([
+                    'Order ID' => $orderId,
+                    'POS Patient ID' => $patientRef,
+                    'Environment' => $host->environment(),
+                ])
+                ->section('Patient Summary')
+                ->keyValues([
+                    'Name' => trim((string) ($patient['first_name'] ?? '').' '.(string) ($patient['last_name'] ?? '')),
+                    'Date of Birth' => (string) ($patient['date_of_birth'] ?? 'N/A'),
+                ])
+                ->section('Medications')
+                ->table(
+                    ['Line', 'Product ID', 'Qty', 'Directions'],
+                    array_map(static fn (array $m): array => [
+                        (string) ($m['line_key'] ?? ''),
+                        (string) ($m['mapping']['vendor_product_id'] ?? ''),
+                        (string) ($m['quantity'] ?? 1),
+                        (string) ($m['directions'] ?? ''),
+                    ], $medications),
+                )
+                ->footer('Generated via UniScript Host Document Service');
+
+            $renderedCover = $host->documents()->renderStructuredPdf('order_cover_sheet', $coverSheet, 'cover-sheet');
+            $docHandles[] = $renderedCover['doc_handle'];
+            $documentsPayload[] = [
+                'filename' => 'order-cover-sheet.pdf',
+                'content_base64' => '{{doc_base64:'.$renderedCover['doc_handle'].'}}',
+            ];
         }
 
         $orderResp = $host->http()->post($baseUrl($host).'/v2/orders', [

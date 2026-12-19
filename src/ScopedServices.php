@@ -34,6 +34,8 @@ final class ScopedServices implements Services
         'storage.put',
         'storage.delete',
         'commands.emit',
+        'documents.resolve_prescription_pdf',
+        'documents.render_pdf',
     ];
 
     private int $remaining;
