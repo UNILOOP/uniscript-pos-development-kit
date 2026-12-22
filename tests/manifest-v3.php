@@ -59,6 +59,14 @@ try {
     $reject(static fn () => Manifest::read($pkg), 'ambiguous_manifest_rejected');
     unlink($pkg.'/integration.json');
 
+    $rules = ['require_order_mapping' => true, 'mapping_any_of' => ['vendor_product_id'], 'checks' => ['medication.quantity' => 'positive']];
+    $writeManifest([...$baseManifest, 'order_requirements' => $rules]);
+    $check(Manifest::read($pkg)['order_requirements'] === $rules, 'allows_declared_order_requirements');
+    foreach ([['quantity_unit_field' => 'missing'], ['max_lines' => 101], ['checks' => ['patient.*' => 'required']], ['checks' => ['patient.phone' => 'callback']]] as $invalid) {
+        $writeManifest([...$baseManifest, 'order_requirements' => $invalid]);
+        $reject(static fn () => Manifest::read($pkg), 'rejects_invalid_order_requirements');
+    }
+
     $withPattern = $baseManifest;
     $withPattern['configuration_schema']['properties']['store_code']['pattern'] = '^STORE-[0-9]{3}$';
     $writeManifest($withPattern);

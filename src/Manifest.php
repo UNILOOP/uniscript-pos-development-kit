@@ -200,7 +200,7 @@ final class Manifest
         }
         $contract = HostContract::read();
         $required = ['manifest_version', 'package_id', 'publisher', 'integration_key', 'display_name', 'vendor_family', 'version', 'sdk_version', 'protocol_version', 'runtime', 'support'];
-        $allowed = [...$required, 'capabilities', 'events', 'egress', 'documents', 'webhooks', 'entities', 'catalog', 'actions', 'schedules', 'configuration_schema', 'credential_schema', 'sender_override_schema', 'resource_schemas', 'api_permissions', 'ui', 'limits'];
+        $allowed = [...$required, 'capabilities', 'events', 'egress', 'documents', 'webhooks', 'entities', 'catalog', 'actions', 'schedules', 'configuration_schema', 'credential_schema', 'sender_override_schema', 'resource_schemas', 'order_requirements', 'api_permissions', 'ui', 'limits'];
         if (array_diff($required, array_keys($manifest)) !== [] || array_diff(array_keys($manifest), $allowed) !== []) {
             throw new InvalidArgumentException('manifest_fields');
         }
@@ -313,8 +313,12 @@ final class Manifest
                 }
                 $resourceDef = self::resolveSchema($root, $entry);
                 ResourceSchema::assertDefinition($resourceDef, true);
+                $resourceMap[$name] = json_decode(json_encode($resourceDef, JSON_THROW_ON_ERROR), true, flags: JSON_THROW_ON_ERROR);
                 MappingSchemaPolicy::assertSafe($resourceDef, $credentialFields, $name);
             }
+        }
+        if (property_exists($object, 'order_requirements') && ! self::validOrderRequirements($object->order_requirements, $resourceMap ?? [])) {
+            throw new InvalidArgumentException('manifest_order_requirements');
         }
         StaticUi::inspect($root, $manifest);
         if (is_file($root.'/composer.json')) {
@@ -816,5 +820,70 @@ final class Manifest
                 throw new InvalidArgumentException('unsafe_path');
             }
         }
+    }
+
+    /** @param array<string, array<string, mixed>> $resources */
+    private static function validOrderRequirements(mixed $definition, array $resources): bool
+    {
+        if (! $definition instanceof stdClass) {
+            return false;
+        }
+        $rules = get_object_vars($definition);
+        $flags = ['require_order_mapping', 'require_shipping_mapping', 'convert_packs'];
+        $bindings = ['quantity_unit_field', 'catalog_ndc_field'];
+        if ($rules === [] || array_diff(array_keys($rules), [...$flags, ...$bindings, 'mapping_any_of', 'max_lines', 'checks']) !== [] || in_array(null, $rules, true)) {
+            return false;
+        }
+        foreach ($flags as $flag) {
+            if (isset($rules[$flag]) && ! is_bool($rules[$flag])) {
+                return false;
+            }
+        }
+        if ((($rules['require_order_mapping'] ?? false) && ! isset($resources['order_mapping']))
+            || (($rules['require_shipping_mapping'] ?? false) && ! isset($resources['shipping_mapping']))
+            || (($rules['convert_packs'] ?? false) && ! ($rules['require_order_mapping'] ?? false))) {
+            return false;
+        }
+        $fields = $resources['order_mapping']['properties'] ?? [];
+        $choices = $rules['mapping_any_of'] ?? [];
+        if (! is_array($choices) || (isset($rules['mapping_any_of']) && $choices === []) || count($choices) > count($fields)) {
+            return false;
+        }
+        foreach ([...$choices, ...array_intersect_key($rules, array_flip($bindings))] as $field) {
+            if (! is_string($field) || ($fields[$field]['type'] ?? null) !== 'string') {
+                return false;
+            }
+        }
+        if (count(array_unique($choices)) !== count($choices) || (isset($rules['catalog_ndc_field']) && ! in_array($rules['catalog_ndc_field'], $choices, true))) {
+            return false;
+        }
+        if (isset($rules['max_lines']) && (! is_int($rules['max_lines']) || $rules['max_lines'] < 1 || $rules['max_lines'] > 100)) {
+            return false;
+        }
+        if (! isset($rules['checks'])) {
+            return true;
+        }
+        if (! $rules['checks'] instanceof stdClass || get_object_vars($rules['checks']) === []) {
+            return false;
+        }
+        $paths = [
+            'patient.first_name', 'patient.last_name', 'patient.date_of_birth', 'patient.gender', 'patient.email',
+            'patient.address.line1', 'patient.address.city', 'patient.address.state', 'patient.address.postal_code',
+            'patient.address.country', 'patient.phone', 'prescriber.npi', 'medication.quantity', 'medication.quantity_unit',
+            'medication.days_supply', 'medication.written_date', 'medication.directions',
+        ];
+        foreach ($rules['checks'] as $path => $check) {
+            if (! in_array($path, $paths, true) || ! match ($check) {
+                'required' => true,
+                'npi' => $path === 'prescriber.npi',
+                'nanp' => $path === 'patient.phone',
+                'positive' => in_array($path, ['medication.quantity', 'medication.days_supply'], true),
+                default => false,
+            }) {
+                return false;
+            }
+        }
+
+        return true;
     }
 }
