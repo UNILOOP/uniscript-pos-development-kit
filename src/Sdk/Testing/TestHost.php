@@ -701,21 +701,21 @@ final class TestHost
         $secretsBeforeRotation = array_values($this->vaultSecrets);
         $secretRotated = false;
         if ($status >= 200 && $status < 300 && isset($args['capture_secret']) && is_array($args['capture_secret'])) {
-            $capture = $args['capture_secret'];
-            $targetField = (string) ($capture['field'] ?? '');
-            $jsonPath = (string) ($capture['json_path'] ?? '');
-            if ($targetField !== '' && $jsonPath !== '') {
+            $captures = array_is_list($args['capture_secret']) ? $args['capture_secret'] : [$args['capture_secret']];
+            $captured = 0;
+            foreach ($captures as $capture) {
+                $targetField = (string) ($capture['field'] ?? '');
+                $jsonPath = (string) ($capture['json_path'] ?? '');
                 $decoded = json_decode($respBody, true);
-                if (is_array($decoded)) {
-                    $extracted = self::extractDotPath($decoded, $jsonPath);
-                    if (is_string($extracted) && $extracted !== '') {
-                        $this->vaultSecrets[$targetField] = $extracted;
-                        self::removeDotPath($decoded, $jsonPath);
-                        $respBody = json_encode($decoded, JSON_THROW_ON_ERROR);
-                        $secretRotated = true;
-                    }
+                $extracted = $targetField !== '' && $jsonPath !== '' && is_array($decoded) ? self::extractDotPath($decoded, $jsonPath) : null;
+                if (is_string($extracted) && $extracted !== '') {
+                    $this->vaultSecrets[$targetField] = $extracted;
+                    self::removeDotPath($decoded, $jsonPath);
+                    $respBody = json_encode($decoded, JSON_THROW_ON_ERROR);
+                    $captured++;
                 }
             }
+            $secretRotated = $captured > 0 && $captured === count($captures);
         }
 
         // Scrub both pre-rotation and post-rotation vaulted secrets from returned responses (mirroring PackageEgressProxy).
@@ -724,7 +724,12 @@ final class TestHost
         $scrubbedHeaders = $this->scrubSecrets($respHeaders, $allSecrets);
 
         $record['status'] = $status;
+        $record['effect'] = $args['effect'] ?? null;
+        $record['capture_reference'] = $args['capture_reference'] ?? null;
         $this->httpCalls[] = $record;
+        if ($status >= 200 && $status < 300 && is_array($args['capture_reference'] ?? null)) {
+            $this->captureReferences($args['capture_reference'], $scrubbedBody);
+        }
 
         $reply = [
             'status' => $status,
@@ -738,6 +743,28 @@ final class TestHost
         }
 
         return $reply;
+    }
+
+    /**
+     * The host saves these ids as soon as the response arrives, before the package continues.
+     *
+     * @param  list<array<string, mixed>>  $captures
+     */
+    private function captureReferences(array $captures, string $body): void
+    {
+        $decoded = json_decode($body, true);
+        foreach (is_array($decoded) ? $captures : [] as $capture) {
+            foreach ($capture['id_paths'] ?? [] as $path) {
+                $id = self::extractDotPath($decoded, (string) $path);
+                if ((is_string($id) || is_int($id)) && (string) $id !== '') {
+                    $this->resources['references'][] = [
+                        'kind' => $capture['kind'], 'entity_handle' => $capture['entity'], 'external_reference' => (string) $id,
+                        'data' => array_map(static fn (string $dataPath): mixed => self::extractDotPath($decoded, $dataPath), $capture['data'] ?? []),
+                    ];
+                    break;
+                }
+            }
+        }
     }
 
     /** @param array<string, mixed> $args @return array<string, mixed> */
@@ -1030,7 +1057,10 @@ final class TestHost
             'patient' => ['record' => $this->resources['patients'][$args['handle'] ?? ''] ?? null],
             'prescriber' => ['record' => $this->resources['prescribers'][$args['handle'] ?? ''] ?? null],
             'mapping' => ['record' => $this->resources['mappings'][$args['key'] ?? ''] ?? null],
-            'references' => ['records' => array_values($this->resources['references'] ?? [])],
+            'references' => ['records' => array_values(array_filter($this->resources['references'] ?? [], static fn (array $record): bool => array_all(
+                array_intersect_key((array) ($args['filter'] ?? []), ['kind' => true, 'entity_handle' => true, 'line_key' => true]),
+                static fn (mixed $expected, string $key): bool => ! array_key_exists($key, $record) || $record[$key] === $expected,
+            )))],
             'open_orders' => ['records' => array_values($this->resources['open_orders'] ?? []), 'next_cursor' => null],
             'catalog' => ['records' => array_values($this->resources['catalog'] ?? []), 'next_cursor' => null],
             default => ['record' => null, 'records' => []],
@@ -1399,6 +1429,7 @@ final class TestHost
                 'token' => $this->tokens[$arg]['value'] ?? throw new RuntimeException('missing_token_handle:'.$arg),
                 'doc_base64' => $this->hydrateDocBase64($arg, $transmittedDocuments),
                 'ref' => $this->references[$arg] ?? $arg,
+                'oauth' => $this->vaultSecrets['oauth_access_token'] ?? 'test-oauth-access-token',
                 'webhook_url' => (string) ($this->webhookEndpoints[$arg]['url'] ?? 'https://webhooks.uniscript.test/package-webhooks/'.$arg),
                 'webhook_secret' => (string) ($this->webhookEndpoints[$arg]['secret'] ?? $this->vaultSecrets['webhook_signing_secret'] ?? throw new RuntimeException('missing_webhook_secret:'.$arg)),
                 'webhook_public_key' => (string) ($this->webhookEndpoints[$arg]['public_key_pem'] ?? ''),

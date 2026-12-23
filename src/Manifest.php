@@ -164,7 +164,13 @@ final class Manifest
             return $entry;
         }
         if (is_array($entry)) {
-            return JsonDocument::decode(json_encode($entry, JSON_THROW_ON_ERROR));
+            $schema = JsonDocument::decode(json_encode($entry, JSON_THROW_ON_ERROR));
+            // PHP arrays cannot tell an empty object from an empty list, and a package may ask for no fields.
+            if ($schema instanceof stdClass && ($schema->properties ?? null) === []) {
+                $schema->properties = new stdClass;
+            }
+
+            return $schema;
         }
         if (! is_string($entry) || ! str_ends_with($entry, '.json')) {
             throw new InvalidArgumentException('configuration_schema_path');
@@ -200,7 +206,7 @@ final class Manifest
         }
         $contract = HostContract::read();
         $required = ['manifest_version', 'package_id', 'publisher', 'integration_key', 'display_name', 'vendor_family', 'version', 'sdk_version', 'protocol_version', 'runtime', 'support'];
-        $allowed = [...$required, 'capabilities', 'events', 'egress', 'documents', 'webhooks', 'entities', 'catalog', 'actions', 'schedules', 'configuration_schema', 'credential_schema', 'sender_override_schema', 'resource_schemas', 'connection_verification', 'order_requirements', 'api_permissions', 'ui', 'limits'];
+        $allowed = [...$required, 'capabilities', 'events', 'egress', 'documents', 'webhooks', 'entities', 'catalog', 'actions', 'schedules', 'configuration_schema', 'credential_schema', 'sender_override_schema', 'resource_schemas', 'connection_verification', 'oauth', 'order_requirements', 'api_permissions', 'ui', 'limits'];
         if (array_diff($required, array_keys($manifest)) !== [] || array_diff(array_keys($manifest), $allowed) !== []) {
             throw new InvalidArgumentException('manifest_fields');
         }
@@ -320,6 +326,9 @@ final class Manifest
         if (property_exists($object, 'connection_verification') && ! self::validConnectionVerification($object->connection_verification, $credentialFields, $manifest)) {
             throw new InvalidArgumentException('manifest_connection_verification');
         }
+        if (property_exists($object, 'oauth')) {
+            self::validateV3Oauth($object->oauth, $credentialFields, $manifest['egress'] ?? []);
+        }
         if (property_exists($object, 'order_requirements') && ! self::validOrderRequirements($object->order_requirements, $resourceMap ?? [])) {
             throw new InvalidArgumentException('manifest_order_requirements');
         }
@@ -373,6 +382,29 @@ final class Manifest
     public const array V3_DISALLOWED_TLDS = [
         'local', 'localhost', 'internal', 'arpa', 'home', 'lan',
     ];
+
+    /** @param list<string> $credentialFields */
+    private static function validateV3Oauth(mixed $oauth, array $credentialFields, array $egress): void
+    {
+        $values = $oauth instanceof stdClass ? get_object_vars($oauth) : throw new InvalidArgumentException('manifest_oauth');
+        if (array_diff(array_keys($values), ['authorize_url', 'token_url', 'client_id', 'client_secret', 'scopes']) !== []
+            || ! in_array($values['client_id'] ?? null, $credentialFields, true) || ! in_array($values['client_secret'] ?? null, $credentialFields, true)
+            || ! is_string($values['scopes'] ?? '') || preg_match('/\A[\x21\x23-\x5b\x5d-\x7e ]{0,1000}\z/D', $values['scopes'] ?? '') !== 1) {
+            throw new InvalidArgumentException('manifest_oauth');
+        }
+        foreach (['authorize_url', 'token_url'] as $key) {
+            $parts = is_string($values[$key] ?? null) && strlen($values[$key]) <= 2048 && preg_match('/[\x00-\x20\x7f\\\\]/', $values[$key]) !== 1 ? parse_url($values[$key]) : false;
+            if (! is_array($parts) || ($parts['scheme'] ?? '') !== 'https' || ($parts['host'] ?? '') === '' || isset($parts['user']) || isset($parts['pass']) || isset($parts['fragment'])) {
+                throw new InvalidArgumentException('manifest_oauth_url');
+            }
+        }
+        $origin = 'https://'.strtolower($parts['host']).(isset($parts['port']) && $parts['port'] !== 443 ? ':'.$parts['port'] : '');
+        foreach (['sandbox', 'production'] as $environment) {
+            if (! in_array($origin, $egress[$environment] ?? [], true)) {
+                throw new InvalidArgumentException('manifest_oauth_egress');
+            }
+        }
+    }
 
     private static function validateV3Egress(mixed $object, mixed $egress): void
     {

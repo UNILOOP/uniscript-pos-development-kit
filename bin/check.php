@@ -13,7 +13,7 @@ use UniScript\Integration\Process;
 
 $root = dirname(__DIR__);
 $lifeFilePackage = getenv('UNISCRIPT_LIFEFILE_PACKAGE');
-$tests = ['conformance-registry', 'conformance', 'canonical-conformance', 'demo-catalog', 'demo-operations', 'custom-ui-operations', 'manifest-v2', 'manifest-v3', 'sdk-v2', 'v3-reference-and-cli', 'packaging', 'protocol-schema', 'resources', 'callbacks', 'command-proposals', 'host-runtime-client', 'local-synthetic-broker', 'mock-pos', 'static-ui', 'static-ui-http', 'developer-tools', 'documentation', 'runtime-image', 'development-runtime', 'development-sandbox-test', 'development-sandbox-http-test', 'development-sandbox-descriptor-test', 'development-connection-evidence-test', 'reviewed-conformance', 'ledger-compatibility'];
+$tests = ['conformance-registry', 'conformance', 'canonical-conformance', 'demo-catalog', 'demo-operations', 'custom-ui-operations', 'manifest-v2', 'manifest-v3', 'sdk-v2', 'flow', 'v3-reference-and-cli', 'packaging', 'protocol-schema', 'resources', 'callbacks', 'command-proposals', 'host-runtime-client', 'local-synthetic-broker', 'mock-pos', 'static-ui', 'static-ui-http', 'developer-tools', 'documentation', 'runtime-image', 'development-runtime', 'development-sandbox-test', 'development-sandbox-http-test', 'development-sandbox-descriptor-test', 'development-connection-evidence-test', 'reviewed-conformance', 'ledger-compatibility'];
 foreach (glob($root.'/tests/host-contract*.php') ?: [] as $file) {
     $tests[] = basename($file, '.php');
 }

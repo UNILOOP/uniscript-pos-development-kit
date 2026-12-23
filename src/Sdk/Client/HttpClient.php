@@ -80,7 +80,7 @@ final readonly class HttpClient
                 $arguments['body'] = $options['body'];
             }
         }
-        foreach (['idempotency_step', 'capture_secret', 'timeout_seconds'] as $field) {
+        foreach (['idempotency_step', 'capture_secret', 'timeout_seconds', 'effect', 'reject_when', 'accept_statuses', 'capture_reference'] as $field) {
             if (array_key_exists($field, $options) && $options[$field] !== null) {
                 $arguments[$field] = $options[$field];
             }

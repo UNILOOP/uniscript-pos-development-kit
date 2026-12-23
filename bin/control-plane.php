@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 require dirname(__DIR__).'/bootstrap.php';
 
+use UniScript\Integration\FlowPreview;
 use UniScript\Integration\Platform;
 
 header('Content-Type: application/json');
@@ -15,6 +16,8 @@ $kind = null;
 $id = null;
 if ($path === '/v1/invocations') {
     $role = 'RUNTIME_TOKEN';
+} elseif ($path === '/v1/previews') {
+    $role = 'BUILDER_TOKEN';
 } elseif (preg_match('~\A/v1/(builds|certifications|deployments)(?:/([a-f0-9]{32}))?\z~D', $path, $match)) {
     $kind = $match[1];
     $id = $match[2] ?? null;
@@ -57,7 +60,7 @@ try {
             if (! is_array($input)) {
                 throw new RuntimeException('invalid_request');
             }
-            $result = $kind === null ? $platform->invoke($input) : Platform::publicRecord($platform->enqueue($kind, $input));
+            $result = $path === '/v1/previews' ? FlowPreview::run($input) : ($kind === null ? $platform->invoke($input) : Platform::publicRecord($platform->enqueue($kind, $input)));
             if ($kind !== null) {
                 http_response_code(202);
             }

@@ -246,6 +246,19 @@ final class Package
         return in_array($event, $this->registeredEvents(), true);
     }
 
+    /** Whether PHP code already handles an event, or one slot, action or schedule of it. */
+    public function handles(string $event, ?string $key = null): bool
+    {
+        $keyed = match ($event) {
+            'ui.render' => $this->uiSlotHandlers,
+            'action.invoke' => $this->actionHandlers,
+            'schedule.tick' => $this->scheduleHandlers,
+            default => [],
+        };
+
+        return isset($this->handlers[$event]) || ($key !== null && isset($keyed[$key]));
+    }
+
     /**
      * Compile this package into a runtime handler map compatible with UniScript\Integration\Runtime.
      *
