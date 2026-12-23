@@ -200,7 +200,7 @@ final class Manifest
         }
         $contract = HostContract::read();
         $required = ['manifest_version', 'package_id', 'publisher', 'integration_key', 'display_name', 'vendor_family', 'version', 'sdk_version', 'protocol_version', 'runtime', 'support'];
-        $allowed = [...$required, 'capabilities', 'events', 'egress', 'documents', 'webhooks', 'entities', 'catalog', 'actions', 'schedules', 'configuration_schema', 'credential_schema', 'sender_override_schema', 'resource_schemas', 'order_requirements', 'api_permissions', 'ui', 'limits'];
+        $allowed = [...$required, 'capabilities', 'events', 'egress', 'documents', 'webhooks', 'entities', 'catalog', 'actions', 'schedules', 'configuration_schema', 'credential_schema', 'sender_override_schema', 'resource_schemas', 'connection_verification', 'order_requirements', 'api_permissions', 'ui', 'limits'];
         if (array_diff($required, array_keys($manifest)) !== [] || array_diff(array_keys($manifest), $allowed) !== []) {
             throw new InvalidArgumentException('manifest_fields');
         }
@@ -316,6 +316,9 @@ final class Manifest
                 $resourceMap[$name] = json_decode(json_encode($resourceDef, JSON_THROW_ON_ERROR), true, flags: JSON_THROW_ON_ERROR);
                 MappingSchemaPolicy::assertSafe($resourceDef, $credentialFields, $name);
             }
+        }
+        if (property_exists($object, 'connection_verification') && ! self::validConnectionVerification($object->connection_verification, $credentialFields, $manifest)) {
+            throw new InvalidArgumentException('manifest_connection_verification');
         }
         if (property_exists($object, 'order_requirements') && ! self::validOrderRequirements($object->order_requirements, $resourceMap ?? [])) {
             throw new InvalidArgumentException('manifest_order_requirements');
@@ -820,6 +823,68 @@ final class Manifest
                 throw new InvalidArgumentException('unsafe_path');
             }
         }
+    }
+
+    /** @param list<string> $credentialFields */
+    private static function validConnectionVerification(mixed $rule, array $credentialFields, array $manifest): bool
+    {
+        if (! $rule instanceof stdClass
+            || array_diff(array_keys(get_object_vars($rule)), ['strategy', 'method', 'origins', 'path', 'query', 'header', 'credential', 'accepted_responses'])
+            || ($rule->strategy ?? null) !== 'authenticated_http' || ($rule->method ?? null) !== 'GET'
+            || ! array_intersect(['connection.test', 'connection.health_check'], $manifest['events'] ?? [])
+            || ! in_array($rule->credential ?? null, $credentialFields, true)
+            || ! is_string($rule->header ?? null) || ! preg_match('/\A[a-zA-Z][a-zA-Z0-9-]{0,79}\z/', $rule->header)
+            || ! is_string($rule->path ?? null) || strlen($rule->path) > 512
+            || ! preg_match('~\A/(?:[a-zA-Z0-9_-][a-zA-Z0-9._-]*(?:/[a-zA-Z0-9_-][a-zA-Z0-9._-]*)*/?)?\z~', $rule->path)
+            || ! ($rule->origins ?? null) instanceof stdClass || ! (array) $rule->origins
+            || ! is_array($rule->accepted_responses ?? null) || ! $rule->accepted_responses || count($rule->accepted_responses) > 8) {
+            return false;
+        }
+
+        foreach ($rule->origins as $environment => $origin) {
+            if (! in_array($environment, ['sandbox', 'production'], true) || ! is_string($origin)
+                || ! str_starts_with($origin, 'https://') || str_contains($origin, '*')
+                || ! in_array($origin, $manifest['egress'][$environment] ?? [], true)) {
+                return false;
+            }
+        }
+        if (property_exists($rule, 'query')) {
+            if (! $rule->query instanceof stdClass || count((array) $rule->query) > 8) {
+                return false;
+            }
+            foreach ($rule->query as $key => $value) {
+                if (! preg_match('/\A[a-zA-Z][a-zA-Z0-9_-]{0,63}\z/', $key)
+                    || ! is_string($value) || ! preg_match('/\A[a-zA-Z0-9._-]{0,120}(?:\{connection_id\})?\z/', $value)) {
+                    return false;
+                }
+            }
+        }
+
+        $seen = [];
+        foreach ($rule->accepted_responses as $response) {
+            if (! $response instanceof stdClass || array_diff(array_keys((array) $response), ['status', 'body_equals', 'json_field'])
+                || ! is_int($response->status ?? null) || isset($seen[$response->status])) {
+                return false;
+            }
+            $seen[$response->status] = true;
+            $success = $response->status >= 200 && $response->status < 300;
+            if (! $success && ! in_array($response->status, [400, 404, 422], true)) {
+                return false;
+            }
+            if (property_exists($response, 'json_field') && (! is_string($response->json_field)
+                || ! preg_match('/\A[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+){0,5}\z/', $response->json_field))) {
+                return false;
+            }
+            if (! $success || property_exists($response, 'body_equals') || property_exists($response, 'json_field')) {
+                $expected = $response->body_equals ?? null;
+                if (! is_string($expected) || trim($expected) !== $expected || strlen($expected) < 1
+                    || strlen($expected) > 256 || preg_match('/[\x00-\x1f\x7f]/', $expected)) {
+                    return false;
+                }
+            }
+        }
+
+        return true;
     }
 
     /** @param array<string, array<string, mixed>> $resources */

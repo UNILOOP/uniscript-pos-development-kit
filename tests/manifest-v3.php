@@ -59,6 +59,27 @@ try {
     $reject(static fn () => Manifest::read($pkg), 'ambiguous_manifest_rejected');
     unlink($pkg.'/integration.json');
 
+    $probe = [
+        'strategy' => 'authenticated_http', 'method' => 'GET',
+        'origins' => ['sandbox' => 'https://sandbox.reference-pos.example'],
+        'path' => '/orders/details', 'query' => ['id' => 'CHECK-{connection_id}'],
+        'header' => 'X-Api-Key', 'credential' => 'api_key',
+        'accepted_responses' => [['status' => 404, 'json_field' => 'message', 'body_equals' => 'Order missing.']],
+    ];
+    $writeManifest([...$baseManifest, 'connection_verification' => $probe]);
+    $check(Manifest::read($pkg)['connection_verification'] === $probe, 'authenticated_get_policy');
+    foreach ([
+        ['method' => 'POST'], ['path' => '/orders/../public'], ['credential' => 'unknown'],
+        ['origins' => ['sandbox' => 'https://unknown.example']], ['unexpected' => true],
+        ['accepted_responses' => [['status' => 404]]],
+        ['accepted_responses' => [['status' => 401, 'body_equals' => 'Unauthorized']]],
+        ['accepted_responses' => [['status' => 403, 'body_equals' => 'Forbidden']]],
+        ['accepted_responses' => [['status' => 500, 'body_equals' => 'Unavailable']]],
+    ] as $invalid) {
+        $writeManifest([...$baseManifest, 'connection_verification' => [...$probe, ...$invalid]]);
+        $reject(static fn () => Manifest::read($pkg), 'invalid_authenticated_get_policy');
+    }
+
     $rules = ['require_order_mapping' => true, 'mapping_any_of' => ['vendor_product_id'], 'checks' => ['medication.quantity' => 'positive']];
     $writeManifest([...$baseManifest, 'order_requirements' => $rules]);
     $check(Manifest::read($pkg)['order_requirements'] === $rules, 'allows_declared_order_requirements');

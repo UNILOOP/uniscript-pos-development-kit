@@ -245,6 +245,9 @@ function cliPack(array $args, string $kitRoot, bool $jsonMode): int
         echo "SHA-256:   {$review['source_sha256']}\n";
         echo "Files:     {$review['file_count']} (".implode(', ', $review['files']).")\n";
         echo 'Egress:    '.($review['egress_hosts'] !== [] ? implode(', ', $review['egress_hosts']) : 'none')."\n";
+        if (isset($review['connection_verification'])) {
+            echo 'Connection verification: '.json_encode($review['connection_verification'], JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES)."\n";
+        }
         if (is_array($review['documents'] ?? null)) {
             $docRoles = is_array($review['documents']['allowed_document_roles'] ?? null) ? implode(', ', $review['documents']['allowed_document_roles']) : 'none';
             echo 'Documents: prescription_pdf='.($review['documents']['prescription_pdf'] ?? 'none').', generate='.(($review['documents']['allow_package_pdf_generation'] ?? false) ? 'true' : 'false').' (roles: '.($docRoles !== '' ? $docRoles : 'none').")\n";
@@ -302,6 +305,7 @@ function buildReviewSummary(array $manifest, array $packInfo, string $outputPath
         'files' => $packInfo['files'] ?? [],
         'events' => $manifest['events'] ?? array_column($manifest['operations'] ?? [], 'key'),
         'egress_hosts' => $egressOrigins,
+        ...(isset($manifest['connection_verification']) ? ['connection_verification' => $manifest['connection_verification']] : []),
         'documents' => $manifest['documents'] ?? null,
         'webhooks' => $webhooks,
         'entities' => $entities,
