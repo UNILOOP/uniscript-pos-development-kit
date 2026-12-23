@@ -418,14 +418,11 @@ final class FlowRunner
         $event = $this->event;
         $match = $this->definition['product_match'] ?? [];
         $proposals = [];
-        foreach (array_slice($event->records(), 0, 500) as $record) {
-            if (! is_array($record)) {
-                continue;
-            }
-            $source = Formats::text($record['source_key'] ?? $record['id'] ?? $record['handle'] ?? null);
-            if ($source === '') {
-                continue;
-            }
+        // One answer for each record, in the same order. The host refuses a shorter list.
+        foreach (array_values($event->records()) as $index => $record) {
+            $record = is_array($record) ? $record : [];
+            $id = Formats::text($record['source_key'] ?? $record['id'] ?? $record['handle'] ?? null);
+            $source = $id !== '' ? $id : 'row-'.($index + 1);
             $scope = $this->data(['item' => $record]);
             $values = $scope->build($match['rows'] ?? []);
             $complete = $scope->missing() === [] && $values !== [] && (($match['must']['rules'] ?? []) === [] || $scope->matches($match['must']));
@@ -434,7 +431,7 @@ final class FlowRunner
                 'display_name' => Formats::text($record['display_name'] ?? $record['name'] ?? null) ?: $source,
                 'canonical_item_handle' => $record['canonical_item_handle'] ?? $record['handle'] ?? null,
                 'mapping_values' => $complete ? $values : null,
-                'warnings' => $complete ? [] : ['flow.product_information_missing'],
+                'warnings' => [...($id === '' ? ['flow.product_id_missing'] : []), ...($complete ? [] : ['flow.product_information_missing'])],
             ];
         }
 

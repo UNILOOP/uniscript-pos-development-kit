@@ -600,13 +600,32 @@ final class Manifest
 
     private static function validateV3Catalog(mixed $object, mixed $catalog): void
     {
-        if (! $object instanceof stdClass || ! is_array($catalog) || array_diff(array_keys($catalog), ['sync', 'search', 'preview', 'discontinued_detection', 'bulk_import']) !== []) {
+        if (! $object instanceof stdClass || ! is_array($catalog) || array_diff(array_keys($catalog), ['sync', 'search', 'preview', 'discontinued_detection', 'bulk_import', 'import']) !== []) {
             throw new InvalidArgumentException('manifest_catalog');
         }
-        foreach ($catalog as $flag) {
-            if (! is_bool($flag)) {
+        foreach ($catalog as $key => $flag) {
+            if ($key === 'import') {
+                self::validateProductImport($object->import, $flag);
+            } elseif (! is_bool($flag)) {
                 throw new InvalidArgumentException('manifest_catalog');
             }
+        }
+    }
+
+    /** How products from this system are read. */
+    private static function validateProductImport(mixed $object, mixed $import): void
+    {
+        $text = static fn (mixed $value, int $length): bool => is_string($value) && trim($value) !== '' && mb_strlen($value) <= $length && preg_match('/[<>\x00-\x1f\x7f]/u', $value) === 0;
+        $field = static fn (mixed $value): bool => is_string($value) && preg_match('/\A(?:[a-z][a-z_]{1,39}|code:[A-Za-z][A-Za-z0-9_]{0,99})\z/D', $value) === 1;
+        $list = static fn (mixed $rows, int $most, callable $fits): bool => is_array($rows) && array_is_list($rows) && count($rows) <= $most && array_all($rows, $fits);
+        $keys = static fn (mixed $row, array $names): bool => is_array($row) && array_diff(array_keys($row), $names) === [];
+        if (! $object instanceof stdClass || ! $keys($import, ['sheet', 'columns', 'required', 'translate', 'skip']) || ! is_bool($import['sheet'] ?? true)
+            || ! $list($import['required'] ?? [], 40, $field)
+            || ! $list($import['columns'] ?? [], 100, static fn (mixed $row): bool => $keys($row, ['header', 'field']) && $text($row['header'] ?? null, 80) && $field($row['field'] ?? null))
+            || ! $list($import['translate'] ?? [], 500, static fn (mixed $row): bool => $keys($row, ['field', 'from', 'to']) && $field($row['field'] ?? null) && $text($row['from'] ?? null, 120) && $text($row['to'] ?? null, 120))
+            || ! $list($import['skip'] ?? [], 20, static fn (mixed $row): bool => $keys($row, ['field', 'is', 'value']) && $field($row['field'] ?? null) && in_array($row['is'] ?? null, ['equals', 'contains', 'empty'], true)
+                && ($row['is'] === 'empty' || $text($row['value'] ?? null, 120)))) {
+            throw new InvalidArgumentException('manifest_catalog_import');
         }
     }
 
