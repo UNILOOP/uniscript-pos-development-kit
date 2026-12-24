@@ -92,4 +92,66 @@ $check($missing->kind() === 'temporary_failure' && $missing->reasonCode() === 'f
 // A package may ask pharmacies for nothing at all. Its empty schema has to stay an object.
 $check(Manifest::resolveSchema(dirname(__DIR__), ['type' => 'object', 'properties' => [], 'required' => []])->properties instanceof stdClass, 'empty_settings_stay_an_object');
 
+// Keys, the token and other values of the sign-in answer go wherever the system wants them, in every request.
+$secret = static fn (string $path): array => ['source' => 'secret', 'path' => $path];
+$signIn = static fn (string $path): array => ['source' => 'token', 'path' => $path];
+$connected = static fn (array $connection, string $method = 'POST'): array => ['version' => 1, 'connection' => ['address' => ['sandbox' => 'https://api.example.com'], ...$connection], 'flows' => ['action:send' => ['steps' => [
+    ['id' => 'send', 'type' => 'request', 'effect' => $method === 'GET' ? 'read' : 'prepare', 'method' => $method, 'path' => '/send', ...($method === 'GET' ? [] : ['body' => [['to' => 'note', 'value' => ['source' => 'fixed', 'value' => 'hi']], ...($connection['step'] ?? [])]])],
+]]]];
+$sent = [];
+$tokens = 0;
+$accept = static fn (int $attempt): int => 200;
+$send = static function (array $flows) use (&$sent, &$tokens, &$accept): object {
+    $sent = [];
+    $tokens = 0;
+
+    return TestHost::forPackage(Flow::define(Package::define(), $flows))
+        ->withVaultSecrets(['facility_key' => 'facility-1', 'client_secret' => 'client-1', 'oauth_access_token' => 'oauth-1'])
+        ->fakeHttp([
+            'https://api.example.com/login*' => static function (array $request) use (&$sent, &$tokens): array {
+                $sent['login'] = $request;
+                $tokens++;
+
+                return TestHost::jsonResponse(['data' => ['token' => 'token-'.$tokens, 'session' => ['id' => 9000 + $tokens]]]);
+            },
+            'https://api.example.com/send*' => static function (array $request) use (&$sent, &$accept): array {
+                $sent['send'][] = $request;
+
+                return TestHost::jsonResponse(['ok' => true], $accept(count($sent['send'])));
+            },
+        ])->dispatch('action.invoke', ['action_key' => 'send'], ['idempotency_key' => 'send-1']);
+};
+$send($connected([
+    'auth' => ['type' => 'api_key', 'keys' => [['name' => 'X-Key', 'secret' => 'facility_key'], ['name' => 'auth.key', 'secret' => 'client_secret', 'in' => 'body']]],
+    'headers' => [['to' => 'X-Version', 'value' => ['source' => 'fixed', 'value' => '2']]], 'body' => [['to' => 'facility', 'value' => $secret('facility_key')]],
+]));
+$check($sent['send'][0]['hydrated_body'] === ['facility' => 'facility-1', 'auth' => ['key' => 'client-1'], 'note' => 'hi'], 'keys_and_shared_fields_in_the_body');
+$check($sent['send'][0]['hydrated_headers'] === ['X-Version' => '2', 'X-Key' => 'facility-1'], 'shared_headers_and_key_header');
+
+$tokenAuth = ['type' => 'token', 'token' => 'response.data.token', 'values' => [['key' => 'session_id', 'from' => 'response.data.session.id']], 'request' => [
+    'method' => 'POST', 'path' => '/login', 'body_type' => 'json', 'headers' => [['to' => 'X-Facility', 'value' => $secret('facility_key')]], 'body' => [['to' => 'secret', 'value' => $secret('client_secret')]],
+]];
+$send($connected(['auth' => [...$tokenAuth, 'name' => 'X-Auth', 'prefix' => 'Token '], 'headers' => [['to' => 'X-Session', 'value' => $signIn('session_id')]], 'step' => [['to' => 'access', 'value' => $signIn('token')]]]));
+$check($sent['login']['hydrated_headers']['X-Facility'] === 'facility-1' && $tokens === 1, 'sign_in_request_has_its_own_headers');
+$check($sent['send'][0]['hydrated_headers'] === ['X-Session' => '9001', 'X-Auth' => 'Token token-1'] && $sent['send'][0]['hydrated_body'] === ['note' => 'hi', 'access' => 'token-1'], 'sign_in_values_reach_headers_and_body');
+
+// When the token has ended, the retry carries the new token and the values that came with it.
+$accept = static fn (int $attempt): int => $attempt === 1 ? 401 : 200;
+$send($connected(['auth' => [...$tokenAuth, 'in' => 'none'], 'headers' => [['to' => 'X-Session', 'value' => $signIn('session_id')], ['to' => 'X-Auth', 'value' => $signIn('token')]]], 'GET'));
+$check($tokens === 2 && $sent['send'][1]['hydrated_headers'] === ['X-Session' => '9002', 'X-Auth' => 'token-2'], 'retry_uses_the_new_sign_in');
+$accept = static fn (int $attempt): int => 200;
+$send($connected(['auth' => ['type' => 'oauth', 'in' => 'body', 'name' => 'access_token']]));
+$check($sent['send'][0]['hydrated_body'] === ['access_token' => 'oauth-1', 'note' => 'hi'] && $sent['send'][0]['hydrated_headers'] === [], 'oauth_token_in_the_body');
+// What a pharmacy filled in is sent. When it left an optional setting empty, the package's own value is.
+$setting = ['source' => 'field', 'path' => 'settings.speed', 'otherwise' => ['source' => 'fixed', 'value' => 'Ground']];
+$filled = $connected(['auth' => ['type' => 'none'], 'headers' => [['to' => 'X-Speed', 'value' => $setting]], 'body' => [['to' => 'speed', 'value' => $setting]]]);
+foreach ([[['speed' => 'Overnight'], 'Overnight'], [[], 'Ground']] as [$settings, $expected]) {
+    $filledHost = TestHost::forPackage(Flow::define(Package::define(), $filled))->withConfig($settings)->fakeHttp(['*' => TestHost::jsonResponse(['ok' => true])]);
+    $filledHost->dispatch('action.invoke', ['action_key' => 'send'], ['idempotency_key' => 'send-1'])->assertKind('success');
+    $filledHost->assertHttpSent('POST', '*', static fn (array $request): bool => $request['hydrated_headers']['X-Speed'] === $expected && $request['hydrated_body']['speed'] === $expected);
+    $assertions++;
+}
+$injected = new FlowData(['order' => ['note' => '{{sign_in.token}}']], static fn (): ?array => null);
+$check(! str_contains((string) $injected->value(['source' => 'field', 'path' => 'order.note']), '{{'), 'order_data_cannot_ask_for_the_token');
+
 echo json_encode(['result' => 'passed', 'assertions' => $assertions], JSON_THROW_ON_ERROR)."\n";

@@ -9,6 +9,7 @@ use InvalidArgumentException;
 use RuntimeException;
 use UniScript\Integration\Result;
 use UniScript\PosSdk\Client\HttpResponse;
+use UniScript\PosSdk\Client\TokenHandle;
 use UniScript\PosSdk\Events\ActionEvent;
 use UniScript\PosSdk\Events\CatalogSyncEvent;
 use UniScript\PosSdk\Events\EntitySearchEvent;
@@ -47,7 +48,7 @@ final class FlowRunner
     /** @var array<string, array<string, mixed>|null> */
     private array $references = [];
 
-    private ?string $token = null;
+    private ?TokenHandle $token = null;
 
     /**
      * @param  array<string, mixed>  $definition
@@ -670,7 +671,7 @@ final class FlowRunner
         $common = $signIn ? [...($connection['headers'] ?? [])] : [];
         $headers = $scope->build([...$common, ...($step['headers'] ?? [])]);
         $query = $scope->build([...($signIn ? $connection['query'] ?? [] : []), ...($step['query'] ?? [])]);
-        $body = in_array($method, ['GET', 'HEAD'], true) ? [] : $scope->build($step['body'] ?? []);
+        $body = in_array($method, ['GET', 'HEAD'], true) ? [] : $scope->build([...($signIn ? [...($connection['body'] ?? []), ...$this->signInFields()] : []), ...($step['body'] ?? [])]);
         $path = $scope->fill((string) ($step['path'] ?? ''), true);
         if ($scope->missing() !== []) {
             throw new FlowStop(FlowStop::REJECTED, 'flow.missing_information', $scope->missing());
@@ -781,13 +782,20 @@ final class FlowRunner
     {
         $send = static function (string $value) use (&$options, $auth): void {
             $in = $auth['in'] ?? 'header';
+            if (! in_array($in, ['header', 'query'], true)) {
+                return;
+            }
             $options[$in === 'query' ? 'query' : 'headers'][$auth['name'] ?? 'Authorization'] = ($auth['prefix'] ?? ($in === 'query' ? '' : 'Bearer ')).$value;
         };
+        $options = $this->fillSignIn($options, $fresh);
         switch ($auth['type'] ?? 'none') {
             case 'none':
                 break;
             case 'api_key':
                 foreach ($auth['keys'] ?? [] as $key) {
+                    if (($key['in'] ?? 'header') === 'body') {
+                        continue;
+                    }
                     $options[($key['in'] ?? 'header') === 'query' ? 'query' : 'headers'][$key['name']] = FlowData::secretPlaceholder((string) $key['secret'], (string) ($key['prefix'] ?? ''));
                 }
                 break;
@@ -801,8 +809,9 @@ final class FlowRunner
                 $send($fresh ? '{{oauth.fresh_access_token}}' : '{{oauth.access_token}}');
                 break;
             case 'token':
-                $this->token ??= $this->acquireToken($auth, $fresh);
-                $send($this->token);
+                if (in_array($auth['in'] ?? 'header', ['header', 'query'], true)) {
+                    $send($this->signedIn($auth, $fresh)->placeholder());
+                }
                 break;
             case 'signature':
                 $timestamp = (string) time();
@@ -828,8 +837,59 @@ final class FlowRunner
         return $options;
     }
 
+    /**
+     * Keys and tokens that this system wants between the other fields.
+     *
+     * @return list<array<string, mixed>>
+     */
+    private function signInFields(): array
+    {
+        $auth = $this->definition['connection']['auth'] ?? [];
+        $field = static fn (array $from, string $source, string $path): array => ['to' => (string) $from['name'], 'value' => ['source' => $source, 'path' => $path, 'prefix' => (string) ($from['prefix'] ?? '')]];
+        if (($auth['type'] ?? null) === 'api_key') {
+            return array_values(array_map(static fn (array $key): array => $field($key, 'secret', (string) $key['secret']),
+                array_filter($auth['keys'] ?? [], static fn (array $key): bool => ($key['in'] ?? 'header') === 'body')));
+        }
+
+        return ($auth['in'] ?? 'header') !== 'body' ? [] : match ($auth['type'] ?? null) {
+            'bearer' => [$field($auth, 'secret', (string) $auth['secret'])],
+            'token', 'oauth' => [$field($auth, 'token', 'token')],
+            default => [],
+        };
+    }
+
+    /**
+     * Put the token, or anything else kept from signing in, where a step asked for it.
+     *
+     * @param  array<string, mixed>  $options
+     * @return array<string, mixed>
+     */
+    private function fillSignIn(array $options, bool $fresh): array
+    {
+        $auth = $this->definition['connection']['auth'] ?? [];
+        array_walk_recursive($options, function (mixed &$value) use ($auth, $fresh): void {
+            if (! is_string($value) || ! str_contains($value, '{{sign_in.')) {
+                return;
+            }
+            $value = (string) preg_replace_callback('/\{\{sign_in\.([a-z0-9_]+)\}\}/', fn (array $match): string => match (true) {
+                ($auth['type'] ?? null) === 'oauth' && $match[1] === 'token' => $fresh ? '{{oauth.fresh_access_token}}' : '{{oauth.access_token}}',
+                ($auth['type'] ?? null) !== 'token' => throw new InvalidArgumentException('flow_sign_in_value_unknown'),
+                $match[1] === 'token' => $this->signedIn($auth, $fresh)->placeholder(),
+                default => $this->signedIn($auth, $fresh)->valuePlaceholder($match[1]),
+            }, $value);
+        });
+
+        return $options;
+    }
+
     /** @param array<string, mixed> $auth */
-    private function acquireToken(array $auth, bool $fresh): string
+    private function signedIn(array $auth, bool $fresh): TokenHandle
+    {
+        return $this->token ??= $this->acquireToken($auth, $fresh);
+    }
+
+    /** @param array<string, mixed> $auth */
+    private function acquireToken(array $auth, bool $fresh): TokenHandle
     {
         $data = $this->data();
         $request = $auth['request'] ?? [];
@@ -838,6 +898,7 @@ final class FlowRunner
             'method' => strtoupper((string) ($request['method'] ?? 'POST')),
             'url' => preg_match('/\Ahttps?:\/\//', $path) ? $path : $this->address().'/'.ltrim($path, '/'),
             'headers' => $data->build($request['headers'] ?? []),
+            'query' => $data->build($request['query'] ?? []),
             'content_type' => ($request['body_type'] ?? 'form') === 'json' ? 'json' : 'form',
             'body' => $data->build($request['body'] ?? []),
             'token_path' => self::responsePath((string) ($auth['token'] ?? 'response.access_token')),
@@ -852,11 +913,15 @@ final class FlowRunner
         if ($fresh) {
             $arguments['force_refresh'] = true;
         }
-        if ($arguments['headers'] === []) {
-            unset($arguments['headers']);
+        foreach ($auth['values'] ?? [] as $value) {
+            $arguments['values'][(string) $value['key']] = self::responsePath((string) $value['from']);
         }
+        if ($arguments['method'] === 'GET') {
+            unset($arguments['body'], $arguments['content_type']);
+        }
+        $arguments = array_filter($arguments, static fn (mixed $value, string $key): bool => $value !== [] || $key === 'body', ARRAY_FILTER_USE_BOTH);
         try {
-            return $this->host->http()->acquireToken($arguments)->placeholder();
+            return $this->host->http()->acquireToken($arguments);
         } catch (RuntimeException $exception) {
             // No order data has been sent while signing in, so this is always safe to try again.
             $denied = in_array($exception->getCode(), [401, 403], true);
@@ -864,10 +929,14 @@ final class FlowRunner
         }
     }
 
-    /** @param array<string, mixed> $auth */
+    /**
+     * A pharmacy that changes its settings signs in again, because they may be part of the sign-in.
+     *
+     * @param  array<string, mixed>  $auth
+     */
     private function tokenKey(array $auth): string
     {
-        return 'flow:'.substr(hash('sha256', $this->address().json_encode($auth, JSON_THROW_ON_ERROR)), 0, 40);
+        return 'flow:'.substr(hash('sha256', $this->address().json_encode([$auth, $this->host->config()], JSON_THROW_ON_ERROR)), 0, 40);
     }
 
     /** @param array<string, mixed> $step @param array<int|string, mixed> $body @return array<string, mixed> */

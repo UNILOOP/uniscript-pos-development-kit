@@ -781,6 +781,7 @@ final class TestHost
         $httpReply = $this->handleHttpSend([
             'method' => $args['method'] ?? 'POST',
             'url' => $args['url'] ?? '',
+            'query' => $args['query'] ?? [],
             'headers' => $args['headers'] ?? [],
             'content_type' => $args['content_type'] ?? 'json',
             'body' => $args['body'] ?? [],
@@ -803,6 +804,13 @@ final class TestHost
         $handle = 'tok_'.substr(hash('sha256', $cacheKey.':'.bin2hex(random_bytes(8))), 0, 24);
         $this->tokens[$handle] = ['value' => $tokenValue, 'expires_at' => $expiresAt];
         $this->tokens[$cacheKey] = ['value' => $tokenValue, 'expires_at' => $expiresAt];
+        foreach ($args['values'] ?? [] as $name => $path) {
+            $value = self::extractDotPath($decoded, (string) $path);
+            if (! (is_string($value) || is_int($value)) || (string) $value === '') {
+                throw new RuntimeException('token_value_missing');
+            }
+            $this->tokens[$handle.'.'.$name] = $this->tokens[$cacheKey.'.'.$name] = ['value' => (string) $value, 'expires_at' => $expiresAt];
+        }
 
         return [
             'token_handle' => $handle,

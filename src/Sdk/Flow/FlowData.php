@@ -95,6 +95,7 @@ final class FlowData
             'field' => self::inert($this->get((string) ($value['path'] ?? ''))),
             'fixed' => $value['value'] ?? null,
             'secret' => self::secret($value),
+            'token' => ($value['prefix'] ?? '').self::signInPlaceholder((string) ($value['path'] ?? '')),
             'combine' => $this->combine($value),
             'document' => $this->document((string) ($value['path'] ?? 'order.prescription_pdf')),
             'function' => self::inert($this->callFunction((string) ($value['name'] ?? ''), $this)),
@@ -309,6 +310,16 @@ final class FlowData
         }
 
         return $prefix.'{{vault.'.$field.'}}';
+    }
+
+    /** The runner swaps this for the host's own placeholder once we are signed in. */
+    private static function signInPlaceholder(string $name): string
+    {
+        if (! preg_match('/\A[a-z][a-z0-9_]{0,63}\z/D', $name)) {
+            throw new InvalidArgumentException('flow_sign_in_value_invalid');
+        }
+
+        return '{{sign_in.'.$name.'}}';
     }
 
     /** @param array<string, mixed> $row */
